@@ -10,6 +10,66 @@
 #include "UefiPayloadEntry.h"
 
 /**
+  Count the usable processors described in the MADT.
+
+  Processor Local APIC and Processor Local x2APIC structures are counted when
+  they are either enabled or online capable.
+
+  @param  Madt     Pointer to the MADT.
+
+  @return Number of usable processors found in the MADT.
+**/
+STATIC
+UINT32
+CountMadtCpus (
+  IN EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_HEADER  *Madt
+  )
+{
+  UINT8                                          *Ptr;
+  UINT8                                          *End;
+  UINT8                                          Type;
+  UINT8                                          Length;
+  UINT32                                         Flags;
+  UINT32                                         Count;
+
+  Count = 0;
+  Ptr   = (UINT8 *)(Madt + 1);
+  End   = (UINT8 *)Madt + Madt->Header.Length;
+
+  //
+  // Every MADT interrupt controller structure starts with a UINT8 Type
+  // followed by a UINT8 Length.
+  //
+  while (Ptr + 2 <= End) {
+    Type   = Ptr[0];
+    Length = Ptr[1];
+    if ((Length < 2) || (Ptr + Length > End)) {
+      DEBUG ((DEBUG_WARN, "Malformed MADT entry at 0x%p\n", Ptr));
+      break;
+    }
+
+    Flags = 0;
+    if ((Type == EFI_ACPI_6_5_PROCESSOR_LOCAL_APIC) &&
+        (Length >= sizeof (EFI_ACPI_6_5_PROCESSOR_LOCAL_APIC_STRUCTURE)))
+    {
+      Flags = ReadUnaligned32 ((UINT32 *)(Ptr + OFFSET_OF (EFI_ACPI_6_5_PROCESSOR_LOCAL_APIC_STRUCTURE, Flags)));
+    } else if ((Type == EFI_ACPI_6_5_PROCESSOR_LOCAL_X2APIC) &&
+               (Length >= sizeof (EFI_ACPI_6_5_PROCESSOR_LOCAL_X2APIC_STRUCTURE)))
+    {
+      Flags = ReadUnaligned32 ((UINT32 *)(Ptr + OFFSET_OF (EFI_ACPI_6_5_PROCESSOR_LOCAL_X2APIC_STRUCTURE, Flags)));
+    }
+
+    if ((Flags & (EFI_ACPI_6_5_LOCAL_APIC_ENABLED | EFI_ACPI_6_5_LOCAL_APIC_ONLINE_CAPABLE)) != 0) {
+      Count++;
+    }
+
+    Ptr += Length;
+  }
+
+  return Count;
+}
+
+/**
   Find the board related info from ACPI table
 
   @param  AcpiTableBase          ACPI table start address in memory
@@ -39,6 +99,7 @@ ParseAcpiInfo (
   EFI_ACPI_MEMORY_MAPPED_ENHANCED_CONFIGURATION_SPACE_BASE_ADDRESS_ALLOCATION_STRUCTURE  *MmCfgBase;
   UINTN                                                                                  TPM2TablePresent;
   UINTN                                                                                  TCPATablePresent;
+  EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_HEADER                                    *Madt;
 
   Rsdp = (EFI_ACPI_3_0_ROOT_SYSTEM_DESCRIPTION_POINTER *)(UINTN)AcpiTableBase;
   DEBUG ((DEBUG_INFO, "Rsdp at 0x%p\n", Rsdp));
@@ -52,6 +113,7 @@ ParseAcpiInfo (
   //
   Fadt     = NULL;
   MmCfgHdr = NULL;
+  Madt     = NULL;
   Rsdt     = (EFI_ACPI_DESCRIPTION_HEADER *)(UINTN)(Rsdp->RsdtAddress);
   if (Rsdt != NULL) {
     Entry32    = (UINT32 *)(Rsdt + 1);
@@ -68,6 +130,11 @@ ParseAcpiInfo (
         DEBUG ((DEBUG_INFO, "Found MM config address in Rsdt\n"));
       }
 
+      if (*Signature == EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_SIGNATURE) {
+        Madt = (EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_HEADER *)Signature;
+        DEBUG ((DEBUG_INFO, "Found Madt in Rsdt\n"));
+      }
+
       if (*Signature == EFI_ACPI_5_0_TRUSTED_COMPUTING_PLATFORM_2_TABLE_SIGNATURE) {
         TPM2TablePresent = 1;
       }
@@ -76,7 +143,7 @@ ParseAcpiInfo (
         TCPATablePresent = 1;
       }
 
-     if ((Fadt != NULL) && (MmCfgHdr != NULL) && (TPM2TablePresent || TCPATablePresent ))   {
+     if ((Fadt != NULL) && (MmCfgHdr != NULL) && (Madt != NULL) && (TPM2TablePresent || TCPATablePresent ))   {
         goto TpmDectectDone;
       }
     }
@@ -101,6 +168,11 @@ ParseAcpiInfo (
         DEBUG ((DEBUG_INFO, "Found MM config address in Xsdt\n"));
       }
 
+      if (*Signature == EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_SIGNATURE) {
+        Madt = (EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_HEADER *)Signature;
+        DEBUG ((DEBUG_INFO, "Found Madt in Xsdt\n"));
+      }
+
       if (*Signature == EFI_ACPI_5_0_TRUSTED_COMPUTING_PLATFORM_2_TABLE_SIGNATURE) {
         TPM2TablePresent = 1;
       }
@@ -109,7 +181,7 @@ ParseAcpiInfo (
         TCPATablePresent = 1;
       }
 
-      if ((Fadt != NULL) && (MmCfgHdr != NULL) && (TPM2TablePresent || TCPATablePresent)) {
+      if ((Fadt != NULL) && (MmCfgHdr != NULL) && (Madt != NULL) && (TPM2TablePresent || TCPATablePresent)) {
         goto TpmDectectDone;
       }
     }
@@ -140,6 +212,12 @@ TpmDectectDone:
     AcpiBoardInfo->PcieBaseSize    = 0;
   }
 
+  if (Madt != NULL) {
+    AcpiBoardInfo->CpuCount = CountMadtCpus (Madt);
+  } else {
+    AcpiBoardInfo->CpuCount = 0;
+  }
+
   DEBUG ((DEBUG_INFO, "PmCtrl  Reg 0x%lx\n", AcpiBoardInfo->PmCtrlRegBase));
   DEBUG ((DEBUG_INFO, "PmTimer Reg 0x%lx\n", AcpiBoardInfo->PmTimerRegBase));
   DEBUG ((DEBUG_INFO, "Reset   Reg 0x%lx\n", AcpiBoardInfo->ResetRegAddress));
@@ -150,6 +228,7 @@ TpmDectectDone:
   DEBUG ((DEBUG_INFO, "PcieBaseSize 0x%lx\n", AcpiBoardInfo->PcieBaseSize));
   DEBUG ((DEBUG_INFO, "TPM 2.0 present %x\n", AcpiBoardInfo->TPM20Present));
   DEBUG ((DEBUG_INFO, "TPM 1.2 present %x\n", AcpiBoardInfo->TPM12Present));
+  DEBUG ((DEBUG_INFO, "CPU count %u\n", AcpiBoardInfo->CpuCount));
 
   return RETURN_SUCCESS;
 }
