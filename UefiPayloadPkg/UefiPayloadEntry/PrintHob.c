@@ -147,6 +147,7 @@ PrintAcpiBoardInfoGuidHob (
   DEBUG ((DEBUG_INFO, "   ResetRegAddress = 0x%lx\n", AcpBoardInfo->ResetRegAddress));
   DEBUG ((DEBUG_INFO, "   PcieBaseAddress = 0x%lx\n", AcpBoardInfo->PcieBaseAddress));
   DEBUG ((DEBUG_INFO, "   PcieBaseSize    = 0x%lx\n", AcpBoardInfo->PcieBaseSize));
+  DEBUG ((DEBUG_INFO, "   CpuCount        = %u\n", AcpBoardInfo->CpuCount));
   return EFI_SUCCESS;
 }
 

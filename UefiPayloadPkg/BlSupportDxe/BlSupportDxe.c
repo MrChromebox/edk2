@@ -62,6 +62,11 @@ BlDxeEntryPoint (
     Status = PcdSet64S (PcdPciExpressBaseSize, AcpiBoardInfo->PcieBaseSize);
     ASSERT_EFI_ERROR (Status);
 
+    if (AcpiBoardInfo->CpuCount != 0) {
+      Status = PcdSet32S (PcdCpuBootLogicalProcessorNumber, AcpiBoardInfo->CpuCount);
+      ASSERT_EFI_ERROR (Status);
+    }
+
     if (AcpiBoardInfo->TPM12Present)
     {
       Size = sizeof (gEfiTpmDeviceInstanceTpm12Guid);
