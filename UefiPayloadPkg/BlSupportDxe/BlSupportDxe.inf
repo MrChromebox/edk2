@@ -70,6 +70,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdPciExpressBaseAddress
   gEfiMdePkgTokenSpaceGuid.PcdPciExpressBaseSize
   gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid        ## SOMETIMES_PRODUCES
+  gUefiCpuPkgTokenSpaceGuid.PcdCpuBootLogicalProcessorNumber  ## SOMETIMES_PRODUCES
 
 [Pcd.AARCH64]
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase

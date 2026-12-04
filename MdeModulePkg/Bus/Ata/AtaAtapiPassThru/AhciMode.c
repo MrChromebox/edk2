@@ -2884,6 +2884,8 @@ AhciModeInitialization (
   EFI_ATA_TRANSFER_MODE    TransferMode;
   UINT32                   PhyDetectDelay;
   UINT32                   Value;
+  UINT32                   PendingPhyMap;
+  UINT32                   ReadyPhyMap;
 
   if (Instance == NULL) {
     return EFI_INVALID_PARAMETER;
@@ -3011,32 +3013,47 @@ AhciModeInitialization (
       //
       Offset = EFI_AHCI_PORT_START + Port * EFI_AHCI_PORT_REG_WIDTH + EFI_AHCI_PORT_CMD;
       AhciOrReg (PciIo, Offset, EFI_AHCI_PORT_CMD_FRE);
+    }
+  }
 
-      //
-      // Wait for the Phy to detect the presence of a device.
-      //
-      PhyDetectDelay = EFI_AHCI_BUS_PHY_DETECT_TIMEOUT;
-      Offset         = EFI_AHCI_PORT_START + Port * EFI_AHCI_PORT_REG_WIDTH + EFI_AHCI_PORT_SSTS;
-      do {
-        Data = AhciReadReg (PciIo, Offset) & EFI_AHCI_PORT_SSTS_DET_MASK;
-        if ((Data == EFI_AHCI_PORT_SSTS_DET_PCE) || (Data == EFI_AHCI_PORT_SSTS_DET)) {
-          break;
-        }
-
-        MicroSecondDelay (1000);
-        PhyDetectDelay--;
-      } while (PhyDetectDelay > 0);
-
-      if (PhyDetectDelay == 0) {
-        //
-        // No device detected at this port.
-        // Clear PxCMD.SUD for those ports at which there are no device present.
-        //
-        Offset = EFI_AHCI_PORT_START + Port * EFI_AHCI_PORT_REG_WIDTH + EFI_AHCI_PORT_CMD;
-        AhciAndReg (PciIo, Offset, (UINT32) ~(EFI_AHCI_PORT_CMD_SUD));
+  //
+  // Enable all implemented ports before waiting for PHY detection so their
+  // detection windows overlap.
+  //
+  PendingPhyMap  = PortImplementBitMap;
+  ReadyPhyMap    = 0;
+  PhyDetectDelay = EFI_AHCI_BUS_PHY_DETECT_TIMEOUT;
+  do {
+    for (Port = 0; Port < EFI_AHCI_MAX_PORTS; Port++) {
+      if ((PendingPhyMap & (((UINT32)BIT0) << Port)) == 0) {
         continue;
       }
 
+      Offset = EFI_AHCI_PORT_START + Port * EFI_AHCI_PORT_REG_WIDTH + EFI_AHCI_PORT_SSTS;
+      Data   = AhciReadReg (PciIo, Offset) & EFI_AHCI_PORT_SSTS_DET_MASK;
+      if ((Data == EFI_AHCI_PORT_SSTS_DET_PCE) || (Data == EFI_AHCI_PORT_SSTS_DET)) {
+        PendingPhyMap &= ~(((UINT32)BIT0) << Port);
+        ReadyPhyMap   |= ((UINT32)BIT0) << Port;
+      }
+    }
+
+    if ((PendingPhyMap == 0) || (PhyDetectDelay == 0)) {
+      break;
+    }
+
+    MicroSecondDelay (1000);
+    PhyDetectDelay--;
+  } while (TRUE);
+
+  for (Port = 0; Port < EFI_AHCI_MAX_PORTS; Port++) {
+    if ((PendingPhyMap & (((UINT32)BIT0) << Port)) != 0) {
+      Offset = EFI_AHCI_PORT_START + Port * EFI_AHCI_PORT_REG_WIDTH + EFI_AHCI_PORT_CMD;
+      AhciAndReg (PciIo, Offset, (UINT32) ~(EFI_AHCI_PORT_CMD_SUD));
+    }
+  }
+
+  for (Port = 0; Port < EFI_AHCI_MAX_PORTS; Port++) {
+    if ((ReadyPhyMap & (((UINT32)BIT0) << Port)) != 0) {
       Status = AhciWaitDeviceReady (PciIo, Port);
       if (EFI_ERROR (Status)) {
         continue;

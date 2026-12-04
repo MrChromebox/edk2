@@ -26,4 +26,5 @@ typedef struct {
   UINT64    PcieBaseSize;
   UINT8     TPM20Present;
   UINT8     TPM12Present;
+  UINT32    CpuCount;     ///< Number of enabled/online-capable (x2)APICs in MADT, 0 if unknown
 } ACPI_BOARD_INFO;
