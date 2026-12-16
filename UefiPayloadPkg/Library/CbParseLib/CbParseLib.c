@@ -639,6 +639,12 @@ ParseGfxInfo (
     GfxMode->PixelFormat = PixelRedGreenBlueReserved8BitPerColor;
   } else if ((CbFbRec->blue_mask_pos == 0) && (CbFbRec->green_mask_pos == 8) && (CbFbRec->red_mask_pos == 16)) {
     GfxMode->PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
+  } else {
+    //
+    // A 16bpp RGB565 framebuffer from coreboot does not match either 32bpp layout.
+    // Pass it through directly.
+    //
+    GfxMode->PixelFormat = PixelBitMask;
   }
 
   GfxMode->PixelInformation.RedMask      = ((1 << CbFbRec->red_mask_size)      - 1) << CbFbRec->red_mask_pos;
