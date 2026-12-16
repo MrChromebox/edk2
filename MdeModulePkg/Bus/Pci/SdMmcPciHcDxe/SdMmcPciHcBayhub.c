@@ -445,6 +445,30 @@ BayhubInitHost (
   }
 
   CopyMem (&Capability, &Cap, sizeof (Capability));
+
+  //
+  // Driver binding samples this register before the 200 MHz PLL is selected.
+  // Firmware that left the bridge on the 50 MHz crystal keeps that stale base,
+  // and the clock helper then clamps an HS200 request to 50 MHz. Publish the
+  // post-PLL value. If the capability field does not follow the mux, PCR
+  // 0x304[31:16] == 0x2510 with 0x3E4[22] set is the 200 MHz source just enabled.
+  //
+  if ((Capability.BaseClkFreq < 200) &&
+      ((PciBhtRead32 (PciIo, 0x304) & 0xFFFF0000) == 0x25100000) &&
+      ((PciBhtRead32 (PciIo, 0x3E4) & BIT22) != 0))
+  {
+    Capability.BaseClkFreq = 200;
+  }
+
+  Private->Capability[Slot].BaseClkFreq = Capability.BaseClkFreq;
+  Private->BaseClkFreq[Slot]            = Capability.BaseClkFreq;
+  DEBUG ((
+    DEBUG_INFO,
+    "BayhubInitHost: Slot[%d] base clock %dMHz\n",
+    Slot,
+    Private->BaseClkFreq[Slot]
+    ));
+
   Status = SdMmcHcInitPowerVoltage (PciIo, Slot, Capability);
   if (EFI_ERROR (Status)) {
     return Status;
