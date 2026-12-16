@@ -9,6 +9,90 @@
 
 #include "UefiPayloadEntry.h"
 
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
+//
+// AMD MSR C001_0058, MMIO Configuration Base Address.
+// Bit 0 enables the window. Bits 5:2 encode the bus count as 1 << value.
+// Bits 47:20 are the base. Each bus occupies 1MB.
+// Family 10h and later program this in the bootblock. Stoneyridge coreboot
+// leaves MCFG empty, so the ECAM base has to come from the MSR.
+//
+#define AMD_MMIO_CONF_BASE_MSR        0xC0010058
+#define AMD_MMIO_CONF_ENABLE          BIT0
+#define AMD_MMIO_CONF_BUS_RANGE_SHIFT 2
+#define AMD_MMIO_CONF_BUS_RANGE_MASK  0xF
+#define AMD_MMIO_CONF_ADDR_MASK       0x0000FFFFFFF00000ULL
+#define AMD_MMIO_CONF_MAX_BUS_RANGE   8
+
+/**
+  Read the AMD MMIO configuration window when firmware published no MCFG.
+
+  Leaves Base and Size at 0 unless the CPU is family 10h or later and the
+  MSR enable bit is set. Bus-range encodings above 256 buses are ignored.
+
+  @param[out] Base  MMIO configuration base address, in bytes.
+  @param[out] Size  MMIO configuration window size, in bytes.
+**/
+STATIC
+VOID
+AmdMmioConfBase (
+  OUT UINT64  *Base,
+  OUT UINT64  *Size
+  )
+{
+  UINT32  Eax;
+  UINT32  Family;
+  UINT32  BusRange;
+  UINT64  Msr;
+
+  *Base = 0;
+  *Size = 0;
+
+  if (!StandardSignatureIsAuthenticAMD ()) {
+    return;
+  }
+
+  AsmCpuid (1, &Eax, NULL, NULL, NULL);
+  Family = (Eax >> 8) & 0xF;
+  if (Family == 0xF) {
+    Family += (Eax >> 20) & 0xFF;
+  }
+
+  //
+  // MSR C001_0058 is not architectural before family 10h.
+  //
+  if (Family < 0x10) {
+    return;
+  }
+
+  Msr = AsmReadMsr64 (AMD_MMIO_CONF_BASE_MSR);
+  if ((Msr & AMD_MMIO_CONF_ENABLE) == 0) {
+    DEBUG ((DEBUG_INFO, "AMD MMIO config MSR not enabled\n"));
+    return;
+  }
+
+  BusRange = (UINT32)((Msr >> AMD_MMIO_CONF_BUS_RANGE_SHIFT) & AMD_MMIO_CONF_BUS_RANGE_MASK);
+  if (BusRange > AMD_MMIO_CONF_MAX_BUS_RANGE) {
+    DEBUG ((DEBUG_INFO, "AMD MMIO config bus range %u out of range\n", BusRange));
+    return;
+  }
+
+  *Base = Msr & AMD_MMIO_CONF_ADDR_MASK;
+  *Size = LShiftU64 (1, BusRange + 20);
+  if ((*Base == 0) || ((*Base & (*Size - 1)) != 0)) {
+    DEBUG ((
+      DEBUG_INFO,
+      "AMD MMIO config base 0x%lx size 0x%lx is not usable\n",
+      *Base,
+      *Size
+      ));
+    *Base = 0;
+    *Size = 0;
+  }
+}
+
+#endif
+
 /**
   Find the board related info from ACPI table
 
@@ -114,6 +198,9 @@ Done:
   } else {
     AcpiBoardInfo->PcieBaseAddress = 0;
     AcpiBoardInfo->PcieBaseSize    = 0;
+#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
+    AmdMmioConfBase (&AcpiBoardInfo->PcieBaseAddress, &AcpiBoardInfo->PcieBaseSize);
+#endif
   }
 
   DEBUG ((DEBUG_INFO, "PmCtrl  Reg 0x%lx\n", AcpiBoardInfo->PmCtrlRegBase));
