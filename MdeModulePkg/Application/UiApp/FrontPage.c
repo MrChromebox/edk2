@@ -9,6 +9,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include "FrontPage.h"
 #include "FrontPageCustomizedUi.h"
+#include <Library/DeviceNameFromProductLib.h>
 #include <Protocol/BatteryStatus.h>
 #include <Protocol/HiiPopup.h>
 

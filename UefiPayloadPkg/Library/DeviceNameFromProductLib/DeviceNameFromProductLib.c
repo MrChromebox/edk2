@@ -1,5 +1,13 @@
-#include "FrontPage.h"
+/** @file
+  ChromeOS board product-name to marketing-name map for the front page.
+
+  Copyright (c) 2020, Matt DeVillier. All rights reserved.<BR>
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include <Uefi.h>
 #include <Library/BaseLib.h>
+#include <Library/DeviceNameFromProductLib.h>
 
 /**
   Case-insensitive string comparison function.
@@ -36,6 +44,7 @@ StriCmp (
 }
 
 VOID
+EFIAPI
 GetDeviceNameFromProduct (
   IN      CHAR16                  *Product,
   IN      UINTN                   BufferSize,
