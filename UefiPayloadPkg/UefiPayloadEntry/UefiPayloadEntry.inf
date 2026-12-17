@@ -25,6 +25,7 @@
   UefiPayloadEntry.c
   LoadDxeCore.c
   AcpiTable.c
+  Tpm2LogHob.c
 
 [Sources.Ia32]
   X64/VirtualMemory.h
@@ -43,6 +44,7 @@
 [Packages]
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
+  SecurityPkg/SecurityPkg.dec
   UefiCpuPkg/UefiCpuPkg.dec
   UefiPayloadPkg/UefiPayloadPkg.dec
 
@@ -73,6 +75,8 @@
   gEfiFirmwareInfoHobGuid
   gEfiSmmStoreInfoHobGuid
   gEfiTcgPhysicalPresenceInfoHobGuid
+  gTcgEvent2EntryHobGuid
+  gUefiPayloadTpmFifoHobGuid
   gEfiBootMediaInfoHobGuid
 
 [FeaturePcd.IA32]

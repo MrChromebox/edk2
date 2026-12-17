@@ -282,3 +282,12 @@ EFIAPI
 InitializeFloatingPointUnits (
   VOID
   );
+
+/**
+  Publish coreboot TPM 2.0 measurements as TCG event HOBs.
+**/
+VOID
+EFIAPI
+BuildCorebootTpm2EventHobs (
+  VOID
+  );

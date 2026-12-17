@@ -19,6 +19,7 @@
 #include <UniversalPayload/SmbiosTable.h>
 #include <Guid/TcgPhysicalPresenceGuid.h>
 #include <Guid/BootMediaInfoGuid.h>
+#include <Guid/TpmFifoHob.h>
 
 #define GET_BOOTLOADER_PARAMETER()  PcdGet64 (PcdBootloaderParameter)
 
@@ -229,4 +230,39 @@ RETURN_STATUS
 EFIAPI
 ParseBootMediaInfo (
   OUT BOOT_MEDIA_INFO  *BootMediaInfo
+  );
+
+/**
+  Find a CBMEM entry by id.
+
+  @param  TableId            CBMEM id to search for.
+  @param  MemTable           Base of the entry, if found.
+  @param  MemTableSize       Size of the entry, if found.
+
+  @retval RETURN_SUCCESS     The entry was found.
+  @retval RETURN_INVALID_PARAMETER  MemTable is NULL.
+  @retval RETURN_NOT_FOUND   No entry with this id.
+**/
+RETURN_STATUS
+EFIAPI
+ParseCbMemTable (
+  IN  UINT32  TableId,
+  OUT VOID    **MemTable,
+  OUT UINT32  *MemTableSize
+  );
+
+/**
+  Find the FIFO TPM controller coreboot probed.
+
+  @param  Info                   Controller description, if found.
+
+  @retval RETURN_SUCCESS            The record was found.
+  @retval RETURN_INVALID_PARAMETER  Info is NULL.
+  @retval RETURN_NOT_FOUND          The record is absent.
+
+**/
+RETURN_STATUS
+EFIAPI
+ParseTpmFifoInfo (
+  OUT TPM_FIFO_INFO  *Info
   );

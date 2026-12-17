@@ -399,3 +399,49 @@ ParseBootMediaInfo (
 {
   return RETURN_NOT_FOUND;
 }
+
+/**
+  Find a CBMEM entry by id.
+
+  Slim Bootloader has no CBMEM.
+
+  @retval RETURN_NOT_FOUND  Always.
+**/
+RETURN_STATUS
+EFIAPI
+ParseCbMemTable (
+  IN  UINT32  TableId,
+  OUT VOID    **MemTable,
+  OUT UINT32  *MemTableSize
+  )
+{
+  (VOID)TableId;
+  if (MemTable == NULL) {
+    return RETURN_INVALID_PARAMETER;
+  }
+
+  *MemTable = NULL;
+  if (MemTableSize != NULL) {
+    *MemTableSize = 0;
+  }
+
+  return RETURN_NOT_FOUND;
+}
+
+/**
+  Slim Bootloader does not publish a FIFO TPM handoff.
+
+  @retval RETURN_NOT_FOUND  Always, unless Info is NULL.
+**/
+RETURN_STATUS
+EFIAPI
+ParseTpmFifoInfo (
+  OUT TPM_FIFO_INFO  *Info
+  )
+{
+  if (Info == NULL) {
+    return RETURN_INVALID_PARAMETER;
+  }
+
+  return RETURN_NOT_FOUND;
+}

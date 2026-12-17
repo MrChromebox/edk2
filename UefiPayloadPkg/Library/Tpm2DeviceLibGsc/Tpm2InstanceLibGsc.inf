@@ -1,0 +1,37 @@
+## @file
+#  TPM 2.0 device instance for a Google Security Chip (CR50 or Ti50).
+#
+#  Copyright (c) 2026, MrChromebox.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = Tpm2InstanceLibGsc
+  FILE_GUID                      = 4E8A91C2-7B36-4D15-9F60-A2C8E15D73B4
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = NULL
+  CONSTRUCTOR                    = Tpm2InstanceLibGscConstructor
+
+[Sources]
+  Tpm2InstanceLibGsc.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SecurityPkg/SecurityPkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  HobLib
+  IoLib
+  TimerLib
+  UefiBootServicesTableLib
+
+[Guids]
+  gEfiEventExitBootServicesGuid
+  gUefiPayloadTpmFifoHobGuid

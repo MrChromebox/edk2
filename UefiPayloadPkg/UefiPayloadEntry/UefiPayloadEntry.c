@@ -353,6 +353,8 @@ BuildHobFromBl (
   FIRMWARE_INFO                     *NewFirmwareInfo;
   TCG_PHYSICAL_PRESENCE_INFO        PhysicalPresenceInfo;
   TCG_PHYSICAL_PRESENCE_INFO        *NewPhysicalPresenceInfo;
+  TPM_FIFO_INFO                     TpmFifo;
+  TPM_FIFO_INFO                     *NewTpmFifo;
   BOOT_MEDIA_INFO                   BootMediaInfo;
   BOOT_MEDIA_INFO                   *NewBootMediaInfo;
   EFI_PEI_GRAPHICS_INFO_HOB         GfxInfo;
@@ -443,6 +445,21 @@ BuildHobFromBl (
     ASSERT (NewPhysicalPresenceInfo != NULL);
     CopyMem (NewPhysicalPresenceInfo, &PhysicalPresenceInfo, sizeof (TCG_PHYSICAL_PRESENCE_INFO));
     DEBUG ((DEBUG_INFO, "Created Tcg Physical Presence info hob\n"));
+  }
+
+  //
+  // Continue coreboot's TPM 2.0 event log into the HOBs Tcg2Dxe replays.
+  //
+  BuildCorebootTpm2EventHobs ();
+
+  //
+  // Hand the probed FIFO TPM controller to the GSC device library.
+  //
+  Status = ParseTpmFifoInfo (&TpmFifo);
+  if (!EFI_ERROR (Status)) {
+    NewTpmFifo = BuildGuidHob (&gUefiPayloadTpmFifoHobGuid, sizeof (TpmFifo));
+    ASSERT (NewTpmFifo != NULL);
+    CopyMem (NewTpmFifo, &TpmFifo, sizeof (TpmFifo));
   }
 
   //

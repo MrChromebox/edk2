@@ -397,4 +397,33 @@ struct cb_tpm_physical_presence {
 	UINT8 ppi_version;	/* BCD encoded */
 } __attribute__((packed));
 
+#define CB_TAG_TPM_FIFO  0x004c
+
+/*
+ * FIFO TPM coreboot probed. Layout matches struct lb_tpm_fifo.
+ * link: 1 I2C, 2 SPI. ctrl: 1 DesignWare I2C, 2 Intel GSPI.
+ * ready: 0 none, 1 I/O port, 2 MMIO. device is the 7-bit I2C address
+ * or the SPI chip select. i2c and spi occupy the same bytes.
+ */
+struct cb_tpm_fifo {
+	UINT32 tag;
+	UINT32 size;
+	UINT8 link;
+	UINT8 ctrl;
+	UINT8 ready;
+	UINT8 reserved;
+	UINT64 mmio;
+	UINT32 device;
+	union {
+		struct {
+			UINT32 cs_assert;
+			UINT32 cs_deassert;
+		} spi;
+		struct {
+			UINT32 addr;
+			UINT32 mask;
+		} i2c;
+	};
+} __attribute__((packed));
+
 #endif // _COREBOOT_PEI_H_INCLUDED_

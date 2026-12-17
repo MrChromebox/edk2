@@ -402,6 +402,7 @@ FindCbMemTable (
 
 **/
 RETURN_STATUS
+EFIAPI
 ParseCbMemTable (
   IN  UINT32  TableId,
   OUT VOID    **MemTable,
@@ -1156,5 +1157,53 @@ ParseBootMediaInfo (
   DEBUG ((DEBUG_INFO, "boot media size: 0x%lx\n", BootMediaInfo->BootMediaSize));
   DEBUG ((DEBUG_INFO, "CBFS offset: 0x%lx, size: 0x%lx\n", BootMediaInfo->CbfsOffset, BootMediaInfo->CbfsSize));
 
+  return RETURN_SUCCESS;
+}
+
+/**
+  Find the FIFO TPM controller coreboot probed.
+
+  @param  Info                   Controller description, if found.
+
+  @retval RETURN_SUCCESS            The record was found.
+  @retval RETURN_INVALID_PARAMETER  Info is NULL.
+  @retval RETURN_NOT_FOUND          The record is absent.
+**/
+STATIC_ASSERT (sizeof (struct cb_tpm_fifo) == 32, "cb_tpm_fifo must match lb_tpm_fifo");
+
+RETURN_STATUS
+EFIAPI
+ParseTpmFifoInfo (
+  OUT TPM_FIFO_INFO  *Info
+  )
+{
+  struct cb_tpm_fifo  *Record;
+
+  if (Info == NULL) {
+    return RETURN_INVALID_PARAMETER;
+  }
+
+  Record = FindCbTag (CB_TAG_TPM_FIFO);
+  if ((Record == NULL) || (Record->size < sizeof (*Record)) || (Record->mmio == 0)) {
+    return RETURN_NOT_FOUND;
+  }
+
+  Info->Link     = Record->link;
+  Info->Ctrl     = Record->ctrl;
+  Info->Ready    = Record->ready;
+  Info->Reserved = 0;
+  Info->Mmio     = Record->mmio;
+  Info->Device   = Record->device;
+  /* i2c and spi share these bytes. The consumer picks the arm from Link. */
+  Info->I2c.Addr = Record->i2c.addr;
+  Info->I2c.Mask = Record->i2c.mask;
+  DEBUG ((
+    DEBUG_INFO,
+    "TPM FIFO: link %u ctrl %u mmio 0x%lx device 0x%x\n",
+    Info->Link,
+    Info->Ctrl,
+    Info->Mmio,
+    Info->Device
+    ));
   return RETURN_SUCCESS;
 }
