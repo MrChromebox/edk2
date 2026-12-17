@@ -816,31 +816,40 @@ UpdateFrontPageBannerStrings (
   Status       = Smbios->GetNext (Smbios, &SmbiosHandle, NULL, &Record, NULL);
   while (!EFI_ERROR (Status)) {
     if (Record->Type == SMBIOS_TYPE_BIOS_INFORMATION) {
+      CHAR16  *FwVendor;
       CHAR16  *FwVersion;
       CHAR16  *FwDate;
       CHAR16  *TmpBuffer;
+      UINT8   VendorIdx;
       UINT8   VersionIdx;
       UINT8   DateIdx;
       UINTN   BufferSize;
 
       Type0Record = (SMBIOS_TABLE_TYPE0 *)Record;
+      VendorIdx   = Type0Record->Vendor;
       VersionIdx  = Type0Record->BiosVersion;
       DateIdx     = Type0Record->BiosReleaseDate;
 
+      GetOptionalStringByIndex ((CHAR8 *)((UINT8 *)Type0Record + Type0Record->Hdr.Length), VendorIdx, &FwVendor);
       GetOptionalStringByIndex ((CHAR8 *)((UINT8 *)Type0Record + Type0Record->Hdr.Length), VersionIdx, &FwVersion);
       GetOptionalStringByIndex ((CHAR8 *)((UINT8 *)Type0Record + Type0Record->Hdr.Length), DateIdx, &FwDate);
 
-      // Allocate buffer: " FW: " (5) + version + " " (1) + date + null
-      BufferSize = (5 + StrLen (FwVersion) + 1 + StrLen (FwDate) + 1) * sizeof (CHAR16);
+      // Allocate buffer: "FW: " (4) + vendor + " " (1) + version + " " (1) + date + null
+      BufferSize = (4 + StrLen (FwVendor) + 1 + StrLen (FwVersion) + 1 + StrLen (FwDate) + 1) * sizeof (CHAR16);
       TmpBuffer  = AllocateZeroPool (BufferSize);
 
-      StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), L" FW: ");
-      StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), FwVersion);
-      StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), L" ");
-      StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), FwDate);
+      UnicodeSPrint (TmpBuffer,
+		     BufferSize,
+		     L"FW: %s %s %.4s-%.2s-%.2s",
+		     FwVendor,
+		     FwVersion,
+		     FwDate + 6,
+		     FwDate,
+		     FwDate + 3);
 
       HiiSetString (gFrontPagePrivate.HiiHandle, STRING_TOKEN (STR_FRONT_PAGE_BIOS_VERSION), TmpBuffer, NULL);
 
+      FreePool (FwVendor);
       FreePool (FwVersion);
       FreePool (FwDate);
       FreePool (TmpBuffer);
