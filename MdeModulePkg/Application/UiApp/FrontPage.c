@@ -819,7 +819,9 @@ UpdateFrontPageBannerStrings (
     if (Record->Type == SMBIOS_TYPE_BIOS_INFORMATION) {
       CHAR16  *FwVersion;
       CHAR16  *FwDate;
+      CHAR16  *DisplayDate;
       CHAR16  *TmpBuffer;
+      CHAR16  IsoDate[11];
       UINT8   VersionIdx;
       UINT8   DateIdx;
       UINTN   BufferSize;
@@ -831,14 +833,31 @@ UpdateFrontPageBannerStrings (
       GetOptionalStringByIndex ((CHAR8 *)((UINT8 *)Type0Record + Type0Record->Hdr.Length), VersionIdx, &FwVersion);
       GetOptionalStringByIndex ((CHAR8 *)((UINT8 *)Type0Record + Type0Record->Hdr.Length), DateIdx, &FwDate);
 
+      //
+      // SMBIOS BIOS Release Date is mm/dd/yyyy. Show it as yyyy-mm-dd when
+      // the string matches that form; otherwise keep the original text.
+      //
+      DisplayDate = FwDate;
+      if ((StrLen (FwDate) == 10) && (FwDate[2] == L'/') && (FwDate[5] == L'/')) {
+        UnicodeSPrint (
+          IsoDate,
+          sizeof (IsoDate),
+          L"%.4s-%.2s-%.2s",
+          FwDate + 6,
+          FwDate,
+          FwDate + 3
+          );
+        DisplayDate = IsoDate;
+      }
+
       // Allocate buffer: " FW: " (5) + version + " " (1) + date + null
-      BufferSize = (5 + StrLen (FwVersion) + 1 + StrLen (FwDate) + 1) * sizeof (CHAR16);
+      BufferSize = (5 + StrLen (FwVersion) + 1 + StrLen (DisplayDate) + 1) * sizeof (CHAR16);
       TmpBuffer  = AllocateZeroPool (BufferSize);
 
       StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), L" FW: ");
       StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), FwVersion);
       StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), L" ");
-      StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), FwDate);
+      StrCatS (TmpBuffer, BufferSize / sizeof (CHAR16), DisplayDate);
 
       HiiSetString (gFrontPagePrivate.HiiHandle, STRING_TOKEN (STR_FRONT_PAGE_BIOS_VERSION), TmpBuffer, NULL);
 
