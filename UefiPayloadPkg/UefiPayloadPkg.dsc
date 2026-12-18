@@ -41,6 +41,8 @@
   DEFINE ATA_ENABLE                   = TRUE
   DEFINE SD_ENABLE                    = TRUE
   DEFINE PS2_MOUSE_ENABLE             = TRUE
+  # Skip the slow 8042 probe when the bootloader already initialized PS/2.
+  DEFINE PS2_FAST_INIT                = FALSE
   DEFINE PRIORITIZE_INTERNAL          = FALSE
   DEFINE SD_MMC_TIMEOUT               = 1000000
   DEFINE USE_CBMEM_FOR_CONSOLE        = FALSE
@@ -762,6 +764,7 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdPciDegradeResourceForOptionRom|FALSE
   ## Whether capsules are allowed to persist across reset.
   gEfiMdeModulePkgTokenSpaceGuid.PcdSupportUpdateCapsuleReset|$(CAPSULE_SUPPORT)
+  gEfiMdeModulePkgTokenSpaceGuid.PcdPs2KbdExtendedVerification|!$(PS2_FAST_INIT)
 
 
   #
@@ -780,6 +783,8 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdMaxVariableSize|0x8000
   gEfiMdeModulePkgTokenSpaceGuid.PcdMaxHardwareErrorVariableSize|0x8000
   gEfiMdeModulePkgTokenSpaceGuid.PcdVariableStoreSize|0x10000
+
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFastPS2Detection|$(PS2_FAST_INIT)
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdVpdBaseAddress|0x0
   gEfiMdeModulePkgTokenSpaceGuid.PcdStatusCodeUseMemory|FALSE
