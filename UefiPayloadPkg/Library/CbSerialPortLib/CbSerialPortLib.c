@@ -1,6 +1,10 @@
 /** @file
   CBMEM console SerialPortLib instance
 
+  Each new line is prefixed with the coreboot timestamp, in microseconds
+  since the timestamp table base. That is the same clock cbmem -t prints,
+  so payload time can be compared with the coreboot timestamps.
+
   Copyright (c) 2022, Baruch Binyamin Doron
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
@@ -9,6 +13,7 @@
 #include <Base.h>
 #include <Coreboot.h>
 
+#include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/BlParseLib.h>
 #include <Library/SerialPortLib.h>
@@ -17,7 +22,19 @@
 #define CBMC_CURSOR_MASK  ((1 << 28) - 1)
 #define CBMC_OVERFLOW     (1 << 31)
 
-STATIC struct cbmem_console  *mCbConsole = NULL;
+#pragma pack(1)
+typedef struct {
+  UINT64    BaseTime;
+  UINT16    MaxEntries;
+  UINT16    TickFreqMhz;
+  UINT32    NumEntries;
+} CB_TIMESTAMP_TABLE;
+#pragma pack()
+
+STATIC struct cbmem_console    *mCbConsole = NULL;
+STATIC CB_TIMESTAMP_TABLE      *mTimestamps = NULL;
+STATIC UINT32                  mTickFreqMhz = 0;
+STATIC BOOLEAN                 mAtLineStart = TRUE;
 
 /**
   Find coreboot record with given Tag.
@@ -53,6 +70,10 @@ SerialPortInitialize (
   )
 {
   struct cb_cbmem_ref  *CbMemRef;
+  UINT32               Eax;
+  UINT32               Ebx;
+  UINT32               Ecx;
+  UINT64               TscHz;
 
   // The coreboot table contains large structures as references
   CbMemRef = FindCbTag (CB_TAG_CBMEM_CONSOLE);
@@ -65,7 +86,124 @@ SerialPortInitialize (
     return RETURN_DEVICE_ERROR;
   }
 
+  CbMemRef = FindCbTag (CB_TAG_TIMESTAMPS);
+  if ((CbMemRef != NULL) && (CbMemRef->cbmem_addr != 0)) {
+    mTimestamps = (VOID *)(UINTN)CbMemRef->cbmem_addr;
+    mTickFreqMhz = mTimestamps->TickFreqMhz;
+    if (mTickFreqMhz == 0) {
+      //
+      // A zero table frequency means userspace has to deduce the TSC rate.
+      // CPUID 0x15 gives that rate on CPUs that publish it.
+      //
+      AsmCpuid (0x15, &Eax, &Ebx, &Ecx, NULL);
+      if ((Eax != 0) && (Ebx != 0) && (Ecx != 0)) {
+        TscHz        = DivU64x32 (MultU64x32 (Ecx, Ebx), Eax);
+        mTickFreqMhz = (UINT32)DivU64x32 (TscHz, 1000000);
+      }
+    }
+  }
+
   return RETURN_SUCCESS;
+}
+
+/**
+  Append bytes to the CBMEM console, wrapping when the buffer is full.
+**/
+STATIC
+VOID
+CbConsoleAppend (
+  IN CONST UINT8  *Buffer,
+  IN UINTN        NumberOfBytes
+  )
+{
+  UINT32  Cursor;
+  UINT32  Flags;
+
+  if ((mCbConsole == NULL) || (Buffer == NULL) || (NumberOfBytes == 0)) {
+    return;
+  }
+
+  Cursor = mCbConsole->cursor & CBMC_CURSOR_MASK;
+  Flags  = mCbConsole->cursor & ~CBMC_CURSOR_MASK;
+  if (Cursor >= mCbConsole->size) {
+    return;
+  }
+
+  if (NumberOfBytes > mCbConsole->size) {
+    NumberOfBytes = mCbConsole->size;
+  }
+
+  if (Cursor + NumberOfBytes > mCbConsole->size) {
+    Cursor = 0;
+    Flags |= CBMC_OVERFLOW;
+  }
+
+  CopyMem (&mCbConsole->body[Cursor], Buffer, NumberOfBytes);
+  Cursor += (UINT32)NumberOfBytes;
+
+  if (Cursor == mCbConsole->size) {
+    Cursor = 0;
+    Flags |= CBMC_OVERFLOW;
+  }
+
+  mCbConsole->cursor = Flags | Cursor;
+}
+
+/**
+  Format the line prefix as "[usec] ".
+
+  @return Number of bytes written to Prefix, or 0 if the timestamp is
+          unavailable or Prefix is too small.
+**/
+STATIC
+UINTN
+CbFormatTimestamp (
+  OUT CHAR8  *Prefix,
+  IN  UINTN  PrefixSize
+  )
+{
+  UINT64  Now;
+  UINT64  Usec;
+  UINT64  Value;
+  UINT32  Digit;
+  CHAR8   Digits[20];
+  UINTN   DigitCount;
+  UINTN   Index;
+
+  if ((mTimestamps == NULL) || (mTickFreqMhz == 0)) {
+    return 0;
+  }
+
+  Now = AsmReadTsc ();
+  if (Now < mTimestamps->BaseTime) {
+    Usec = 0;
+  } else {
+    Usec = DivU64x32 (Now - mTimestamps->BaseTime, mTickFreqMhz);
+  }
+
+  Value      = Usec;
+  DigitCount = 0;
+  do {
+    //
+    // IA32 has no 64-bit divide instruction, and the payload link does
+    // not pull in libgcc. Use BaseLib instead of / and %.
+    //
+    Value                 = DivU64x32Remainder (Value, 10, &Digit);
+    Digits[DigitCount++]  = (CHAR8)('0' + Digit);
+  } while ((Value != 0) && (DigitCount < sizeof (Digits)));
+
+  if (PrefixSize < (DigitCount + 4)) {
+    return 0;
+  }
+
+  Prefix[0] = '[';
+  for (Index = 0; Index < DigitCount; Index++) {
+    Prefix[1 + Index] = Digits[DigitCount - 1 - Index];
+  }
+
+  Prefix[1 + DigitCount] = ']';
+  Prefix[2 + DigitCount] = ' ';
+  return DigitCount + 3;
 }
 
 /**
@@ -92,8 +230,10 @@ SerialPortWrite (
   IN UINTN  NumberOfBytes
   )
 {
-  UINT32  Cursor;
-  UINT32  Flags;
+  UINTN  Index;
+  UINTN  Chunk;
+  CHAR8  Prefix[32];
+  UINTN  PrefixLen;
 
   if ((Buffer == NULL) || (NumberOfBytes == 0)) {
     return 0;
@@ -103,37 +243,32 @@ SerialPortWrite (
     return 0;
   }
 
-  Cursor = mCbConsole->cursor & CBMC_CURSOR_MASK;
-  Flags  = mCbConsole->cursor & ~CBMC_CURSOR_MASK;
-  if (Cursor >= mCbConsole->size) {
-    // Already overflowed; bail out. TODO: Is this unnecessarily cautious?
-    // - Supports old coreboot version with legacy overflow mechanism.
-    return 0;
+  Index = 0;
+  while (Index < NumberOfBytes) {
+    if (mAtLineStart) {
+      PrefixLen = CbFormatTimestamp (Prefix, sizeof (Prefix));
+      if (PrefixLen != 0) {
+        CbConsoleAppend ((UINT8 *)Prefix, PrefixLen);
+      }
+
+      mAtLineStart = FALSE;
+    }
+
+    Chunk = Index;
+    while ((Chunk < NumberOfBytes) && (Buffer[Chunk] != '\n')) {
+      Chunk++;
+    }
+
+    if (Chunk < NumberOfBytes) {
+      Chunk++;
+      CbConsoleAppend (Buffer + Index, Chunk - Index);
+      mAtLineStart = TRUE;
+    } else {
+      CbConsoleAppend (Buffer + Index, Chunk - Index);
+    }
+
+    Index = Chunk;
   }
-
-  if (Cursor + NumberOfBytes > mCbConsole->size) {
-    // Will overflow, zero cursor and set flag.
-    Cursor = 0;
-    Flags |= CBMC_OVERFLOW;
-  }
-
-  if (NumberOfBytes > mCbConsole->size) {
-    // This one debug message is longer than the entire buffer. Truncate it.
-    // - TODO: Is this unnecessarily cautious?
-    NumberOfBytes = mCbConsole->size;
-  }
-
-  CopyMem (&mCbConsole->body[Cursor], Buffer, NumberOfBytes);
-  Cursor += NumberOfBytes;
-
-  if (Cursor == mCbConsole->size) {
-    // Next message will overflow, zero cursor.
-    // - Set flag preemptively. This could not be determined later.
-    Cursor = 0;
-    Flags |= CBMC_OVERFLOW;
-  }
-
-  mCbConsole->cursor = Flags | Cursor;
 
   return NumberOfBytes;
 }

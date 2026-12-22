@@ -21,6 +21,7 @@
   UefiPayloadPkg/UefiPayloadPkg.dec
 
 [LibraryClasses]
+  BaseLib
   BaseMemoryLib
   BlParseLib
 
