@@ -7,6 +7,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
 #include "Tcg2ConfigNvData.h"
+#include <Guid/GscMeasuredBoot.h>
 
 formset
   guid      = TCG2_CONFIG_FORM_SET_GUID,
@@ -32,10 +33,25 @@ formset
     name  = TCG2_VERSION,
     guid  = TCG2_CONFIG_FORM_SET_GUID;
 
+  efivarstore GSC_MEASURED_BOOT_VAR,
+    attribute = 0x07,  // NV | BS | RT
+    name  = MeasuredBootEnable,
+    guid  = GSC_MEASURED_BOOT_GUID;
+
   form formid = TCG2_CONFIGURATION_FORM_ID,
     title = STRING_TOKEN(STR_TCG2_TITLE);
 
     subtitle text = STRING_TOKEN(STR_NULL);
+
+    suppressif ideqval TCG2_CONFIGURATION_INFO.GscMeasuredBootSupported == 0;
+    checkbox varid = MeasuredBootEnable.Value,
+          prompt = STRING_TOKEN(STR_GSC_MEASURED_BOOT_PROMPT),
+          help   = STRING_TOKEN(STR_GSC_MEASURED_BOOT_HELP),
+          flags  = RESET_REQUIRED,
+    endcheckbox;
+
+    subtitle text = STRING_TOKEN(STR_NULL);
+    endif;
 
     text
       help   = STRING_TOKEN(STR_TCG2_DEVICE_STATE_HELP),

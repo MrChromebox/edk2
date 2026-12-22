@@ -36,6 +36,7 @@
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
   SecurityPkg/SecurityPkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
 
 [LibraryClasses]
   BaseLib
@@ -54,6 +55,7 @@
   Tpm2CommandLib
   Tcg2PhysicalPresenceLib
   IoLib
+  HobLib
 
 [Guids]
   ## PRODUCES           ## HII
@@ -62,6 +64,8 @@
   ## PRODUCES           ## Variable:L"TCG2_DEVICE_DETECTION"
   ## SOMETIMES_CONSUMES ## Variable:L"TCG2_DEVICE_DETECTION"
   gTcg2ConfigFormSetGuid
+  gUefiPayloadGscMeasuredBootGuid               ## SOMETIMES_PRODUCES ## Variable:L"MeasuredBootEnable"
+  gUefiPayloadTpmFifoHobGuid                    ## SOMETIMES_CONSUMES
 
 [Protocols]
   gEfiHiiConfigAccessProtocolGuid               ## PRODUCES

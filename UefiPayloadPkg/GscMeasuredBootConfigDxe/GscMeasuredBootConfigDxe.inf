@@ -1,0 +1,51 @@
+## @file
+#  TPM 2.0 Measured Boot checkbox used when Tcg2Dxe is idle.
+#
+#  Copyright (c) 2026, MrChromebox.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = GscMeasuredBootConfigDxe
+  FILE_GUID                      = 7C2E9B14-6A58-4D31-9F07-B8C4E21A5D90
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = GscMeasuredBootConfigDxeEntryPoint
+
+[Sources]
+  GscMeasuredBootConfig.c
+  GscMeasuredBootConfigVfr.vfr
+  GscMeasuredBootConfig.uni
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  DevicePathLib
+  HobLib
+  HiiLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gEfiHiiPlatformSetupFormsetGuid               ## CONSUMES
+  gUefiPayloadGscMeasuredBootGuid               ## PRODUCES ## Variable:L"MeasuredBootEnable"
+  gUefiPayloadTpmFifoHobGuid                    ## CONSUMES
+
+[Protocols]
+  gEfiDevicePathProtocolGuid                    ## PRODUCES
+  gEfiHiiConfigAccessProtocolGuid               ## PRODUCES
+  gEfiTcg2ProtocolGuid                          ## CONSUMES
+
+[Depex]
+  gEfiHiiDatabaseProtocolGuid AND
+  gEfiVariableArchProtocolGuid AND
+  gEfiVariableWriteArchProtocolGuid

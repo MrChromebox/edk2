@@ -31,7 +31,9 @@
   IoLib
   TimerLib
   UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
 
 [Guids]
   gEfiEventExitBootServicesGuid
   gUefiPayloadTpmFifoHobGuid
+  gUefiPayloadGscMeasuredBootGuid

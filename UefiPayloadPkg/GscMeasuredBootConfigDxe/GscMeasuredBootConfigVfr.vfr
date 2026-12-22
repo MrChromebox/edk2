@@ -1,0 +1,37 @@
+/** @file
+  TPM 2.0 Measured Boot form used when firmware TCG2 is idle.
+
+  Copyright (c) 2026, MrChromebox.
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include <Uefi/UefiMultiPhase.h>
+#include <Guid/HiiPlatformSetupFormset.h>
+#include <Guid/GscMeasuredBoot.h>
+
+#define GSC_MEASURED_BOOT_FORM_ID  0x1000
+
+formset
+  guid      = GSC_MEASURED_BOOT_FORMSET_GUID,
+  title     = STRING_TOKEN(STR_GSC_MEASURED_BOOT_FORMSET_TITLE),
+  help      = STRING_TOKEN(STR_GSC_MEASURED_BOOT_FORMSET_HELP),
+  classguid = EFI_HII_PLATFORM_SETUP_FORMSET_GUID,
+
+  efivarstore GSC_MEASURED_BOOT_VAR,
+    attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+    name      = MeasuredBootEnable,
+    guid      = GSC_MEASURED_BOOT_GUID;
+
+  form formid = GSC_MEASURED_BOOT_FORM_ID,
+    title = STRING_TOKEN(STR_GSC_MEASURED_BOOT_FORM_TITLE);
+
+    subtitle text = STRING_TOKEN(STR_NULL_STRING);
+
+    checkbox varid = MeasuredBootEnable.Value,
+      prompt = STRING_TOKEN(STR_GSC_MEASURED_BOOT_PROMPT),
+      help   = STRING_TOKEN(STR_GSC_MEASURED_BOOT_HELP),
+      flags  = RESET_REQUIRED,
+    endcheckbox;
+
+  endform;
+endformset;

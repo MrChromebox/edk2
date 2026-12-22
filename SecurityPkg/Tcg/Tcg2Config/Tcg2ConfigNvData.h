@@ -70,6 +70,7 @@ typedef struct {
   BOOLEAN    TpmDeviceInterfacePtpFifoSupported;
   BOOLEAN    TpmDeviceInterfacePtpCrbSupported;
   BOOLEAN    ChangeEPSSupported;
+  BOOLEAN    GscMeasuredBootSupported;
 } TCG2_CONFIGURATION_INFO;
 
 //

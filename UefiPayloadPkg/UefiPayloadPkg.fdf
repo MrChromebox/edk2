@@ -445,6 +445,9 @@ INF  SecurityPkg/Tcg/TcgConfigDxe/TcgConfigDxe.inf
 !endif
 INF  SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.inf
 INF  SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigDxe.inf
+!if $(TPM_GSC) == TRUE
+INF  UefiPayloadPkg/GscMeasuredBootConfigDxe/GscMeasuredBootConfigDxe.inf
+!endif
 !endif
 
 #

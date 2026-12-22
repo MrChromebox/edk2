@@ -13,6 +13,8 @@
   Locality 0 is released at ExitBootServices so the OS driver can claim the bus.
   The release runs at TPL_CALLBACK, after Tcg2Dxe has finished its
   TPL_NOTIFY ExitBootServices measurements.
+  Firmware measured boot stays off until the TPM 2.0 Configuration option
+  is enabled and the machine is reset.
 
   Copyright (c) 2026, MrChromebox.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -30,8 +32,10 @@
 #include <Library/TimerLib.h>
 #include <Library/Tpm2DeviceLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 
 #include <Guid/EventGroup.h>
+#include <Guid/GscMeasuredBoot.h>
 #include <Guid/TpmFifoHob.h>
 #include <Guid/TpmInstance.h>
 
@@ -1083,6 +1087,36 @@ GscRequestUseTpm (
 
   if (mTpmReady) {
     return EFI_SUCCESS;
+  }
+
+  //
+  // Measured Boot defaults off. Leave the GSC idle until the setup option
+  // is enabled and the machine is reset.
+  //
+  {
+    UINT8       MeasuredBootEnable;
+    UINTN       MeasuredBootSize;
+    EFI_STATUS  VariableStatus;
+
+    MeasuredBootEnable = GSC_MEASURED_BOOT_DEFAULT;
+    MeasuredBootSize   = sizeof (MeasuredBootEnable);
+    VariableStatus     = EFI_NOT_FOUND;
+    if (gRT != NULL) {
+      VariableStatus = gRT->GetVariable (
+                              GSC_MEASURED_BOOT_VARIABLE_NAME,
+                              &gUefiPayloadGscMeasuredBootGuid,
+                              NULL,
+                              &MeasuredBootSize,
+                              &MeasuredBootEnable
+                              );
+    }
+
+    if (EFI_ERROR (VariableStatus) || (MeasuredBootSize != sizeof (MeasuredBootEnable)) ||
+        (MeasuredBootEnable == 0))
+    {
+      DEBUG ((DEBUG_INFO, "GSC: measured boot disabled\n"));
+      return EFI_UNSUPPORTED;
+    }
   }
 
   Status = GscFindController ();

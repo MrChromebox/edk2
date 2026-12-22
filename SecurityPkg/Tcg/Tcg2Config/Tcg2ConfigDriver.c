@@ -7,6 +7,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
 #include "Tcg2ConfigImpl.h"
+#include <Guid/GscMeasuredBoot.h>
 
 extern TPM_INSTANCE_ID  mTpmInstanceId[TPM_DEVICE_MAX + 1];
 
@@ -301,6 +302,33 @@ Tcg2ConfigDriverEntryPoint (
 
   Status = gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&PrivateData->Tcg2Protocol);
   ASSERT_EFI_ERROR (Status);
+
+  //
+  // Keep the Measured Boot checkbox backed by a real NVRAM value.
+  //
+  {
+    UINT8  MeasuredBootEnable;
+    UINTN  MeasuredBootSize;
+
+    MeasuredBootSize = sizeof (MeasuredBootEnable);
+    Status           = gRT->GetVariable (
+                              GSC_MEASURED_BOOT_VARIABLE_NAME,
+                              &gUefiPayloadGscMeasuredBootGuid,
+                              NULL,
+                              &MeasuredBootSize,
+                              &MeasuredBootEnable
+                              );
+    if (Status == EFI_NOT_FOUND) {
+      MeasuredBootEnable = GSC_MEASURED_BOOT_DEFAULT;
+      gRT->SetVariable (
+             GSC_MEASURED_BOOT_VARIABLE_NAME,
+             &gUefiPayloadGscMeasuredBootGuid,
+             GSC_MEASURED_BOOT_VARIABLE_ATTRIBUTES,
+             sizeof (MeasuredBootEnable),
+             &MeasuredBootEnable
+             );
+    }
+  }
 
   PrivateData->ProtocolCapability.Size = sizeof (PrivateData->ProtocolCapability);
   Status                               = PrivateData->Tcg2Protocol->GetCapability (

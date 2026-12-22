@@ -11,6 +11,9 @@
 #string STR_TCG2_TITLE                      #language en-US "TPM 2.0 Configuration"
 #string STR_TCG2_HELP                       #language en-US "Press <Enter> to select TPM Setup options."
 
+#string STR_GSC_MEASURED_BOOT_PROMPT        #language en-US "GSC TPM Measured Boot"
+#string STR_GSC_MEASURED_BOOT_HELP          #language en-US "Allow firmware to measure boot and expose the TPM to bootloaders. The change takes effect after reset."
+
 #string STR_TCG2_DEVICE_STATE_PROMPT        #language en-US "Current TPM Device"
 #string STR_TCG2_DEVICE_STATE_HELP          #language en-US "Current TPM Device: Disable, TPM1.2, or TPM2.0"
 #string STR_TCG2_DEVICE_STATE_CONTENT       #language en-US ""
