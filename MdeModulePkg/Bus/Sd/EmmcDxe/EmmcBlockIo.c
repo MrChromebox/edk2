@@ -89,9 +89,18 @@ EmmcSelect (
   Packet.Timeout        = EMMC_GENERIC_TIMEOUT;
 
   SdMmcCmdBlk.CommandIndex    = EMMC_SELECT_DESELECT_CARD;
-  SdMmcCmdBlk.CommandType     = SdMmcCommandTypeAc;
-  SdMmcCmdBlk.ResponseType    = SdMmcResponseTypeR1;
   SdMmcCmdBlk.CommandArgument = (UINT32)Rca << 16;
+  //
+  // CMD7 with RCA 0 deselects the card and has no response. Sending it as
+  // R1 makes the host wait for a response the card does not send.
+  //
+  if (Rca == 0) {
+    SdMmcCmdBlk.CommandType  = SdMmcCommandTypeBc;
+    SdMmcCmdBlk.ResponseType = 0;
+  } else {
+    SdMmcCmdBlk.CommandType  = SdMmcCommandTypeAc;
+    SdMmcCmdBlk.ResponseType = SdMmcResponseTypeR1;
+  }
 
   Status = PassThru->PassThru (PassThru, Device->Slot, &Packet, NULL);
 
