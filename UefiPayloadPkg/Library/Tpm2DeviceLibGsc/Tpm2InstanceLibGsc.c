@@ -11,6 +11,8 @@
   CR50 needs a gap after each SPI transaction before the next one. The FIFO
   record does not publish the SPI ready IRQ, so that gap is a 2 ms wait.
   Locality 0 is released at ExitBootServices so the OS driver can claim the bus.
+  The release runs at TPL_CALLBACK, after Tcg2Dxe has finished its
+  TPL_NOTIFY ExitBootServices measurements.
 
   Copyright (c) 2026, MrChromebox.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -914,6 +916,16 @@ GscOnExitBootServices (
 {
   UINT8  Relinquish;
 
+  if (!mTpmReady) {
+    return;
+  }
+
+  //
+  // Leave the TPM idle, then release locality 0. Tcg2Dxe measures
+  // ExitBootServices at TPL_NOTIFY and will reclaim the TPM if this
+  // callback has already run.
+  //
+  GscAbort ();
   Relinquish = TPM_ACCESS_ACTIVE_LOCALITY;
   GscRegWrite (TPM_REG_ACCESS, &Relinquish, 1);
   mTpmReady = FALSE;
@@ -1118,9 +1130,16 @@ GscRequestUseTpm (
   }
 
   if ((mExitBootEvent == NULL) && (gBS != NULL)) {
+    //
+    // Tcg2Dxe calls Tpm2RequestUseTpm() before it registers
+    // OnExitBootServices, and both used TPL_NOTIFY. Same-TPL callbacks
+    // run in registration order, so a TPL_NOTIFY release ran first and
+    // Tcg2Dxe then claimed locality 0 again. TPL_CALLBACK runs after
+    // every TPL_NOTIFY callback, which leaves the release last.
+    //
     gBS->CreateEventEx (
            EVT_NOTIFY_SIGNAL,
-           TPL_NOTIFY,
+           TPL_CALLBACK,
            GscOnExitBootServices,
            NULL,
            &gEfiEventExitBootServicesGuid,
