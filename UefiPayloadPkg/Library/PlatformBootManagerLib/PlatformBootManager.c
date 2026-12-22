@@ -10,6 +10,56 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "PlatformBootManager.h"
 #include "PlatformConsole.h"
 #include <Protocol/FirmwareVolume2.h>
+#include <Library/CbTimestampLib.h>
+
+STATIC BOOLEAN    mBootTimeoutStarted     = FALSE;
+STATIC BOOLEAN    mBootTimeoutEnded       = FALSE;
+STATIC EFI_EVENT  mReadyToBootEvent       = NULL;
+STATIC EFI_EVENT  mExitBootServicesEvent  = NULL;
+
+/**
+  Stamp boot timeout end if the timeout started and has not already ended.
+**/
+STATIC
+VOID
+CbTimestampEndBootTimeout (
+  VOID
+  )
+{
+  if (mBootTimeoutStarted && !mBootTimeoutEnded) {
+    CbTimestampAdd (CB_TIMESTAMP_EDK2_TIMEOUT_END);
+    mBootTimeoutEnded = TRUE;
+  }
+}
+
+/**
+  ReadyToBoot callback: stamp ReadyToBoot and finish the timeout if needed.
+**/
+STATIC
+VOID
+EFIAPI
+CbTimestampReadyToBoot (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  CbTimestampAdd (CB_TIMESTAMP_EDK2_READY_TO_BOOT);
+  CbTimestampEndBootTimeout ();
+}
+
+/**
+  ExitBootServices callback: mark the end of firmware boot services.
+**/
+STATIC
+VOID
+EFIAPI
+CbTimestampExitBootServices (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  CbTimestampAdd (CB_TIMESTAMP_EDK2_EXIT_BOOT);
+}
 
 /**
   Signal EndOfDxe event and install SMM Ready to lock protocol.
@@ -435,6 +485,27 @@ PlatformBootManagerBeforeConsole (
   EFI_BOOT_MANAGER_LOAD_OPTION  BootOption;
   BOOLEAN                       ConsoleInitialized;
 
+  CbTimestampAdd (CB_TIMESTAMP_EDK2_BDS_START);
+  if (mReadyToBootEvent == NULL) {
+    EfiCreateEventReadyToBootEx (
+      TPL_CALLBACK,
+      CbTimestampReadyToBoot,
+      NULL,
+      &mReadyToBootEvent
+      );
+  }
+
+  if (mExitBootServicesEvent == NULL) {
+    gBS->CreateEventEx (
+           EVT_NOTIFY_SIGNAL,
+           TPL_CALLBACK,
+           CbTimestampExitBootServices,
+           NULL,
+           &gEfiEventExitBootServicesGuid,
+           &mExitBootServicesEvent
+           );
+  }
+
   //
   // Register ENTER as CONTINUE key
   //
@@ -598,6 +669,10 @@ PlatformBootManagerAfterConsole (
   // No boot wait when timeout is zero, so skip setup/boot-menu hints.
   //
   if (PcdGet16 (PcdPlatformBootTimeOut) == 0) {
+    CbTimestampAdd (CB_TIMESTAMP_EDK2_TIMEOUT_START);
+    CbTimestampAdd (CB_TIMESTAMP_EDK2_TIMEOUT_END);
+    mBootTimeoutStarted = TRUE;
+    mBootTimeoutEnded   = TRUE;
     return;
   }
 
@@ -651,7 +726,13 @@ PlatformBootManagerWaitCallback (
   UINT16  TimeoutRemain
   )
 {
+  if (!mBootTimeoutStarted) {
+    CbTimestampAdd (CB_TIMESTAMP_EDK2_TIMEOUT_START);
+    mBootTimeoutStarted = TRUE;
+  }
+
   if (TimeoutRemain == 0) {
+    CbTimestampEndBootTimeout ();
     PlatformUnregisterBootManagerEntryNotifyCallback ();
     BootLogoClearProgress ();
   }

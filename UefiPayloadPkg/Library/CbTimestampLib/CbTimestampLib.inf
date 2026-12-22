@@ -1,0 +1,32 @@
+## @file
+#  Write UefiPayload events into the coreboot timestamp table.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = CbTimestampLib
+  FILE_GUID                      = 8C3E1A70-4B92-4D15-9F6A-2E8C0B7D4A11
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = CbTimestampLib
+
+[Sources]
+  CbTimestampLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  HobLib
+  PcdLib
+
+[Guids]
+  gUefiPayloadCbTableHobGuid
+
+[Pcd]
+  gUefiPayloadPkgTokenSpaceGuid.PcdBootloaderParameter

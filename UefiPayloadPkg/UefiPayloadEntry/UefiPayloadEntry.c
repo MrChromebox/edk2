@@ -601,6 +601,8 @@ _ModuleEntryPoint (
   Status = PcdSet64S (PcdBootloaderParameter, BootloaderParameter);
   ASSERT_EFI_ERROR (Status);
 
+  CbTimestampAdd (CB_TIMESTAMP_EDK2_START);
+
   // Initialize floating point operating environment to be compliant with UEFI spec.
   InitializeFloatingPointUnits ();
 
@@ -658,6 +660,9 @@ _ModuleEntryPoint (
     return Status;
   }
 
+  CbTimestampPublishTableHob ();
+  CbTimestampAdd (CB_TIMESTAMP_EDK2_HOB_READY);
+
   // Build other HOBs required by DXE
   BuildGenericHob ();
 
@@ -690,6 +695,7 @@ _ModuleEntryPoint (
   IoWrite8 (LEGACY_8259_MASK_REGISTER_SLAVE, 0xFF);
 
   Hob.HandoffInformationTable = (EFI_HOB_HANDOFF_INFO_TABLE *)GetFirstHob (EFI_HOB_TYPE_HANDOFF);
+  CbTimestampAdd (CB_TIMESTAMP_EDK2_DXE_HANDOFF);
   HandOffToDxeCore (DxeCoreEntryPoint, Hob);
 
   // Should not get here

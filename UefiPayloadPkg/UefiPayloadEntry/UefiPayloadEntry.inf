@@ -55,6 +55,7 @@
   SerialPortLib
   IoLib
   BlParseLib
+  CbTimestampLib
   HobLib
   PeCoffLib
   PlatformSupportLib

@@ -444,6 +444,7 @@
   !endif
 !endif
   CfrHelpersLib|UefiPayloadPkg/Library/CfrHelpersLib/CfrHelpersLib.inf
+  CbTimestampLib|UefiPayloadPkg/Library/CbTimestampLib/CbTimestampLib.inf
 
   DebugLib|MdeModulePkg/Library/PeiDxeDebugLibReportStatusCode/PeiDxeDebugLibReportStatusCode.inf
 !if $(LOCKBOX_SUPPORT) == TRUE

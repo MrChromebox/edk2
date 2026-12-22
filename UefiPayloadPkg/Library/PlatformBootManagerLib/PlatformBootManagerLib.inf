@@ -52,11 +52,13 @@
   PlatformHookLib
   CapsuleLib
   HobLib
+  CbTimestampLib
   TcgPhysicalPresenceLib
   Tcg2PhysicalPresenceLib
 
 [Guids]
   gEfiEndOfDxeEventGroupGuid
+  gEfiEventExitBootServicesGuid
   gUefiShellFileGuid
   gUefiPayloadBootSplashGuid
 
