@@ -11,7 +11,24 @@
 #include <Library/BaseArchLibSupport.h>
 #include "UefiPayloadEntry.h"
 
-STATIC UINT32  mTopOfLowerUsableDram = 0;
+#define MAX_MEMORY_MAP_ENTRIES  256
+
+typedef struct {
+  UINT64     Base;
+  UINT64     Size;
+  UINT8      Type;
+  BOOLEAN    IsDram;
+} PAYLOAD_MEMORY_RANGE;
+
+STATIC PAYLOAD_MEMORY_RANGE  mMemoryRanges[MAX_MEMORY_MAP_ENTRIES];
+STATIC UINTN                 mMemoryRangeCount = 0;
+
+STATIC
+BOOLEAN
+MemoryRangeIsDram (
+  IN UINT64  Base,
+  IN UINT64  Size
+  );
 
 EFI_MEMORY_TYPE_INFORMATION  mDefaultMemoryTypeInformation[] = {
   { EfiACPIReclaimMemory,   FixedPcdGet32 (PcdMemoryTypeEfiACPIReclaimMemory)   },
@@ -55,7 +72,9 @@ MemInfoCallbackMmio (
   //
   // Skip types already handled in MemInfoCallback
   //
-  if ((MemoryMapEntry->Type == E820_RAM) || (MemoryMapEntry->Type == E820_ACPI)) {
+  if ((MemoryMapEntry->Type == E820_RAM) || (MemoryMapEntry->Type == E820_ACPI) ||
+      (MemoryMapEntry->Type == E820_NVS))
+  {
     return EFI_SUCCESS;
   }
 
@@ -67,18 +86,16 @@ MemInfoCallbackMmio (
     // DxeCore reports this range as reserved in the final UEFI memory map.
     //
     Type = EFI_RESOURCE_MEMORY_MAPPED_IO;
-  } else if (MemoryMapEntry->Base < mTopOfLowerUsableDram) {
+  } else if (MemoryRangeIsDram (MemoryMapEntry->Base, MemoryMapEntry->Size)) {
     //
-    // It's in DRAM and thus must be reserved
+    // Reserved ranges inside or beside RAM stay reserved DRAM.
     //
     Type = EFI_RESOURCE_MEMORY_RESERVED;
-  } else if ((MemoryMapEntry->Base < 0x100000000ULL) && (MemoryMapEntry->Base >= mTopOfLowerUsableDram)) {
+  } else {
     //
-    // It's not in DRAM, must be MMIO
+    // Reserved ranges in a hole or in the PCI/MMIO window stay MMIO.
     //
     Type = EFI_RESOURCE_MEMORY_MAPPED_IO;
-  } else {
-    Type = EFI_RESOURCE_MEMORY_RESERVED;
   }
 
   Base = MemoryMapEntry->Base;
@@ -111,68 +128,209 @@ MemInfoCallbackMmio (
 }
 
 /**
-   Callback function to find TOLUD (Top of Lower Usable DRAM)
+  Return TRUE if Type is usable DRAM, ACPI reclaim, or ACPI NVS.
 
-   Estimate where TOLUD (Top of Lower Usable DRAM) resides. The exact position
-   would require platform specific code.
-
-   @param MemoryMapEntry         Memory map entry info got from bootloader.
-   @param Params                 Not used for now.
-
-  @retval EFI_SUCCESS            Successfully updated mTopOfLowerUsableDram.
+  @param Type  E820-style memory type from the bootloader map.
 **/
+STATIC
+BOOLEAN
+MemoryTypeIsDramSeed (
+  IN UINT8  Type
+  )
+{
+  return (BOOLEAN)((Type == E820_RAM) || (Type == E820_ACPI) || (Type == E820_NVS));
+}
+
+/**
+  Return TRUE if two ranges overlap or sit immediately beside each other.
+
+  @param Base1  Start of the first range.
+  @param Size1  Size of the first range.
+  @param Base2  Start of the second range.
+  @param Size2  Size of the second range.
+**/
+STATIC
+BOOLEAN
+MemoryRangesTouch (
+  IN UINT64  Base1,
+  IN UINT64  Size1,
+  IN UINT64  Base2,
+  IN UINT64  Size2
+  )
+{
+  UINT64  End1;
+  UINT64  End2;
+
+  if ((Size1 == 0) || (Size2 == 0)) {
+    return FALSE;
+  }
+
+  if ((Base1 > (MAX_UINT64 - Size1)) || (Base2 > (MAX_UINT64 - Size2))) {
+    return FALSE;
+  }
+
+  End1 = Base1 + Size1;
+  End2 = Base2 + Size2;
+  return (BOOLEAN)((Base1 <= End2) && (Base2 <= End1));
+}
+
+/**
+  Return TRUE if a reserved range touches DRAM for classification.
+
+  Adjacency across the 4 GiB boundary is ignored. Systems with more than
+  4 GiB of RAM start high DRAM at 4 GiB, and the SPI flash window sits
+  immediately below that address. Treating that adjacency as DRAM would
+  publish the flash window as reserved memory, and SMMSTORE would then
+  fail to map it as MMIO.
+
+  @param Base      Start of the reserved range.
+  @param Size      Size of the reserved range.
+  @param DramBase  Start of a DRAM range.
+  @param DramSize  Size of a DRAM range.
+**/
+STATIC
+BOOLEAN
+MemoryRangeTouchesDram (
+  IN UINT64  Base,
+  IN UINT64  Size,
+  IN UINT64  DramBase,
+  IN UINT64  DramSize
+  )
+{
+  UINT64  End;
+  UINT64  DramEnd;
+
+  if (!MemoryRangesTouch (Base, Size, DramBase, DramSize)) {
+    return FALSE;
+  }
+
+  End     = Base + Size;
+  DramEnd = DramBase + DramSize;
+
+  if (((End <= BASE_4GB) && (DramBase >= BASE_4GB)) ||
+      ((Base >= BASE_4GB) && (DramEnd <= BASE_4GB)))
+  {
+    return FALSE;
+  }
+
+  return TRUE;
+}
+
+/**
+  Collect one bootloader memory-map entry for later DRAM/MMIO classification.
+
+  @param MemoryMapEntry  Memory map entry info from the bootloader.
+  @param Params          Unused.
+
+  @retval EFI_SUCCESS            Entry stored.
+  @retval EFI_OUT_OF_RESOURCES   Map exceeds the local range table.
+**/
+STATIC
 EFI_STATUS
-FindToludCallback (
+CollectMemoryMapCallback (
   IN MEMORY_MAP_ENTRY  *MemoryMapEntry,
   IN VOID              *Params
   )
 {
-  //
-  // This code assumes that the memory map on this x86 machine below 4GiB is continous
-  // until TOLUD. In addition it assumes that the bootloader provided memory tables have
-  // no "holes" and thus the first memory range not covered by e820 marks the end of
-  // usable DRAM. In addition it's assumed that every reserved memory region touching
-  // usable RAM is also covering DRAM, everything else that is marked reserved thus must be
-  // MMIO not detectable by bootloader/OS
-  //
-
-  //
-  // Skip memory types not RAM or reserved
-  //
-  if ((MemoryMapEntry->Type == E820_UNUSABLE) || (MemoryMapEntry->Type == E820_DISABLED) ||
-      (MemoryMapEntry->Type == E820_PMEM))
-  {
-    return EFI_SUCCESS;
+  if (mMemoryRangeCount >= MAX_MEMORY_MAP_ENTRIES) {
+    return EFI_OUT_OF_RESOURCES;
   }
 
-  //
-  // Skip resources above 4GiB
-  //
-  if ((MemoryMapEntry->Base + MemoryMapEntry->Size) > 0x100000000ULL) {
-    return EFI_SUCCESS;
-  }
+  mMemoryRanges[mMemoryRangeCount].Base   = MemoryMapEntry->Base;
+  mMemoryRanges[mMemoryRangeCount].Size   = MemoryMapEntry->Size;
+  mMemoryRanges[mMemoryRangeCount].Type   = (UINT8)MemoryMapEntry->Type;
+  mMemoryRanges[mMemoryRangeCount].IsDram = MemoryTypeIsDramSeed ((UINT8)MemoryMapEntry->Type);
+  mMemoryRangeCount++;
+  return EFI_SUCCESS;
+}
 
-  if ((MemoryMapEntry->Type == E820_RAM) || (MemoryMapEntry->Type == E820_ACPI) ||
-      (MemoryMapEntry->Type == E820_NVS))
-  {
-    //
-    // It's usable DRAM. Update TOLUD.
-    //
-    if (mTopOfLowerUsableDram < (MemoryMapEntry->Base + MemoryMapEntry->Size)) {
-      mTopOfLowerUsableDram = (UINT32)(MemoryMapEntry->Base + MemoryMapEntry->Size);
+/**
+  Mark reserved ranges that touch DRAM, including stacked reserved ranges.
+**/
+STATIC
+VOID
+ClassifyMemoryMapDram (
+  VOID
+  )
+{
+  BOOLEAN  Changed;
+  UINTN    Index;
+  UINTN    Other;
+
+  Changed = TRUE;
+  while (Changed) {
+    Changed = FALSE;
+    for (Index = 0; Index < mMemoryRangeCount; Index++) {
+      if (mMemoryRanges[Index].IsDram) {
+        continue;
+      }
+
+      for (Other = 0; Other < mMemoryRangeCount; Other++) {
+        if (!mMemoryRanges[Other].IsDram) {
+          continue;
+        }
+
+        if (MemoryRangeTouchesDram (
+              mMemoryRanges[Index].Base,
+              mMemoryRanges[Index].Size,
+              mMemoryRanges[Other].Base,
+              mMemoryRanges[Other].Size
+              ))
+        {
+          mMemoryRanges[Index].IsDram = TRUE;
+          Changed                     = TRUE;
+          break;
+        }
+      }
     }
-  } else {
-    //
-    // It might be 'reserved DRAM' or 'MMIO'.
-    //
-    // If it touches usable DRAM at Base assume it's DRAM as well,
-    // as it could be bootloader installed tables, TSEG, GTT, ...
-    //
-    if (mTopOfLowerUsableDram == MemoryMapEntry->Base) {
-      mTopOfLowerUsableDram = (UINT32)(MemoryMapEntry->Base + MemoryMapEntry->Size);
+  }
+}
+
+/**
+  Return TRUE if the given range was classified as DRAM.
+
+  @param Base  Start of the range.
+  @param Size  Size of the range.
+**/
+STATIC
+BOOLEAN
+MemoryRangeIsDram (
+  IN UINT64  Base,
+  IN UINT64  Size
+  )
+{
+  UINTN  Index;
+
+  for (Index = 0; Index < mMemoryRangeCount; Index++) {
+    if ((mMemoryRanges[Index].Base == Base) && (mMemoryRanges[Index].Size == Size)) {
+      return mMemoryRanges[Index].IsDram;
     }
   }
 
+  return FALSE;
+}
+
+/**
+  Collect the bootloader memory map and classify reserved DRAM versus MMIO.
+
+  @retval EFI_SUCCESS  Map collected and classified.
+  @retval Others       ParseMemoryInfo failed.
+**/
+STATIC
+EFI_STATUS
+CollectAndClassifyMemoryMap (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  mMemoryRangeCount = 0;
+  Status            = ParseMemoryInfo (CollectMemoryMapCallback, NULL);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  ClassifyMemoryMapDram ();
   return EFI_SUCCESS;
 }
 
@@ -367,15 +525,12 @@ BuildHobFromBl (
   EFI_BOOT_MODE                     BootMode;
 
   //
-  // First find TOLUD
+  // Classify reserved DRAM versus MMIO from the bootloader map.
   //
-  DEBUG ((DEBUG_INFO, "Guessing Top of Lower Usable DRAM:\n"));
-  Status = ParseMemoryInfo (FindToludCallback, NULL);
+  Status = CollectAndClassifyMemoryMap ();
   if (EFI_ERROR (Status)) {
     return Status;
   }
-
-  DEBUG ((DEBUG_INFO, "Assuming TOLUD = 0x%x\n", mTopOfLowerUsableDram));
 
   //
   // Parse memory info and build memory HOBs for Usable RAM
