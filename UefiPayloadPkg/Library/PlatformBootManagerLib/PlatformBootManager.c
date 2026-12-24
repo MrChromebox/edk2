@@ -11,11 +11,24 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "PlatformConsole.h"
 #include <Protocol/FirmwareVolume2.h>
 #include <Library/CbTimestampLib.h>
+#include <Guid/MemoryTypeInformation.h>
 
 STATIC BOOLEAN    mBootTimeoutStarted     = FALSE;
 STATIC BOOLEAN    mBootTimeoutEnded       = FALSE;
 STATIC EFI_EVENT  mReadyToBootEvent       = NULL;
 STATIC EFI_EVENT  mExitBootServicesEvent  = NULL;
+
+STATIC
+VOID
+LogMemoryTypeInformationOverflow (
+  VOID
+  );
+
+STATIC
+VOID
+MeasureMemoryTypeInformationUse (
+  VOID
+  );
 
 /**
   Stamp boot timeout end if the timeout started and has not already ended.
@@ -43,8 +56,258 @@ CbTimestampReadyToBoot (
   IN VOID       *Context
   )
 {
+  MeasureMemoryTypeInformationUse ();
+  LogMemoryTypeInformationOverflow ();
   CbTimestampAdd (CB_TIMESTAMP_EDK2_READY_TO_BOOT);
   CbTimestampEndBootTimeout ();
+}
+
+/**
+  Log Memory Type Information bins that overflowed the PCD quotas.
+**/
+STATIC
+VOID
+LogMemoryTypeInformationOverflow (
+  VOID
+  )
+{
+  EFI_STATUS                   Status;
+  EFI_MEMORY_TYPE_INFORMATION  *Current;
+  EFI_MEMORY_TYPE_INFORMATION  *Previous;
+  EFI_HOB_GUID_TYPE            *GuidHob;
+  UINTN                        Index;
+  UINTN                        Index1;
+
+  Status = EfiGetSystemConfigurationTable (
+             &gEfiMemoryTypeInformationGuid,
+             (VOID **)&Current
+             );
+  if (EFI_ERROR (Status) || (Current == NULL)) {
+    return;
+  }
+
+  GuidHob = GetFirstGuidHob (&gEfiMemoryTypeInformationGuid);
+  if (GuidHob == NULL) {
+    return;
+  }
+
+  Previous = GET_GUID_HOB_DATA (GuidHob);
+  for (Index = 0; Previous[Index].Type != EfiMaxMemoryType; Index++) {
+    for (Index1 = 0; Current[Index1].Type != EfiMaxMemoryType; Index1++) {
+      if (Previous[Index].Type == Current[Index1].Type) {
+        break;
+      }
+    }
+
+    if (Current[Index1].Type == EfiMaxMemoryType) {
+      continue;
+    }
+
+    //
+    // DXE records the current page count in the configuration table only
+    // after a bin overflow. A zero count means the allocation stayed inside
+    // the PCD quota.
+    //
+    if (Current[Index1].NumberOfPages > Previous[Index].NumberOfPages) {
+      DEBUG ((
+        DEBUG_WARN,
+        "Memory Type Information overflow: type 0x%x requested 0x%x pages, bin size 0x%x pages\n",
+        Previous[Index].Type,
+        Current[Index1].NumberOfPages,
+        Previous[Index].NumberOfPages
+        ));
+    }
+  }
+}
+
+/**
+  Find the distinct Memory Type Information bin resource HOB.
+
+  @param[out] BinBase  Start of the pinned bin range.
+  @param[out] BinSize  Size of the pinned bin range in bytes.
+
+  @retval TRUE   The bin resource HOB was found.
+  @retval FALSE  No matching resource HOB is present.
+**/
+STATIC
+BOOLEAN
+FindMemoryTypeInformationBin (
+  OUT EFI_PHYSICAL_ADDRESS  *BinBase,
+  OUT UINT64                *BinSize
+  )
+{
+  EFI_PEI_HOB_POINTERS  Hob;
+
+  for (Hob.Raw = GetFirstHob (EFI_HOB_TYPE_RESOURCE_DESCRIPTOR);
+       Hob.Raw != NULL;
+       Hob.Raw = GetNextHob (EFI_HOB_TYPE_RESOURCE_DESCRIPTOR, GET_NEXT_HOB (Hob)))
+  {
+    if (CompareGuid (&Hob.ResourceDescriptor->Owner, &gEfiMemoryTypeInformationGuid) &&
+        (Hob.ResourceDescriptor->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY))
+    {
+      *BinBase = Hob.ResourceDescriptor->PhysicalStart;
+      *BinSize = Hob.ResourceDescriptor->ResourceLength;
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+/**
+  Measure Memory Type Information bin use from the current UEFI memory map.
+
+  Only pages inside the pinned bin range are counted. Coreboot ACPI, NVS, and
+  reserved ranges of the same types live outside that range.
+**/
+STATIC
+VOID
+MeasureMemoryTypeInformationUse (
+  VOID
+  )
+{
+  EFI_STATUS                   Status;
+  EFI_MEMORY_TYPE_INFORMATION  *Previous;
+  EFI_HOB_GUID_TYPE            *GuidHob;
+  EFI_MEMORY_DESCRIPTOR        *MemoryMap;
+  EFI_MEMORY_DESCRIPTOR        *Entry;
+  EFI_PHYSICAL_ADDRESS         BinBase;
+  EFI_PHYSICAL_ADDRESS         BinTop;
+  EFI_PHYSICAL_ADDRESS         EntryBase;
+  EFI_PHYSICAL_ADDRESS         EntryTop;
+  EFI_PHYSICAL_ADDRESS         OverlapBase;
+  EFI_PHYSICAL_ADDRESS         OverlapTop;
+  UINT64                       BinSize;
+  UINTN                        MemoryMapSize;
+  UINTN                        MapKey;
+  UINTN                        DescriptorSize;
+  UINT32                       DescriptorVersion;
+  UINTN                        Index;
+  UINTN                        Pages[EfiMaxMemoryType];
+  UINT8                        *Walker;
+  UINT8                        *End;
+
+  GuidHob = GetFirstGuidHob (&gEfiMemoryTypeInformationGuid);
+  if (GuidHob == NULL) {
+    return;
+  }
+
+  if (!FindMemoryTypeInformationBin (&BinBase, &BinSize) || (BinSize == 0)) {
+    return;
+  }
+
+  Previous = GET_GUID_HOB_DATA (GuidHob);
+  BinTop   = BinBase + BinSize;
+  ZeroMem (Pages, sizeof (Pages));
+
+  MemoryMapSize = 0;
+  Status        = gBS->GetMemoryMap (
+                         &MemoryMapSize,
+                         NULL,
+                         &MapKey,
+                         &DescriptorSize,
+                         &DescriptorVersion
+                         );
+  if (Status != EFI_BUFFER_TOO_SMALL) {
+    return;
+  }
+
+  MemoryMapSize += SIZE_1KB;
+  MemoryMap      = AllocatePool (MemoryMapSize);
+  if (MemoryMap == NULL) {
+    return;
+  }
+
+  Status = gBS->GetMemoryMap (
+                  &MemoryMapSize,
+                  MemoryMap,
+                  &MapKey,
+                  &DescriptorSize,
+                  &DescriptorVersion
+                  );
+  if (EFI_ERROR (Status)) {
+    FreePool (MemoryMap);
+    return;
+  }
+
+  Walker = (UINT8 *)MemoryMap;
+  End    = Walker + MemoryMapSize;
+  while (Walker < End) {
+    Entry     = (EFI_MEMORY_DESCRIPTOR *)Walker;
+    EntryBase = Entry->PhysicalStart;
+    EntryTop  = EntryBase + EFI_PAGES_TO_SIZE (Entry->NumberOfPages);
+    if ((Entry->Type < EfiMaxMemoryType) && (EntryTop > EntryBase)) {
+      OverlapBase = (EntryBase > BinBase) ? EntryBase : BinBase;
+      OverlapTop  = (EntryTop < BinTop) ? EntryTop : BinTop;
+      if (OverlapTop > OverlapBase) {
+        Pages[Entry->Type] += (UINTN)EFI_SIZE_TO_PAGES (OverlapTop - OverlapBase);
+      }
+    }
+
+    Walker += DescriptorSize;
+  }
+
+  FreePool (MemoryMap);
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Memory Type Information use in bins 0x%llx-0x%llx:\n",
+    BinBase,
+    BinTop
+    ));
+  for (Index = 0; Previous[Index].Type != EfiMaxMemoryType; Index++) {
+    if (Previous[Index].Type >= EfiMaxMemoryType) {
+      continue;
+    }
+
+    //
+    // GetMemoryMap reports unused bin pages as the bin type, so the in-bin
+    // count is the OS-visible occupancy. DXE records the allocated page
+    // count in the configuration table only after a bin overflow.
+    //
+    DEBUG ((
+      DEBUG_INFO,
+      "  type 0x%x mapped 0x%x pages, bin size 0x%x pages\n",
+      Previous[Index].Type,
+      Pages[Previous[Index].Type],
+      Previous[Index].NumberOfPages
+      ));
+    if (Pages[Previous[Index].Type] > Previous[Index].NumberOfPages) {
+      DEBUG ((
+        DEBUG_WARN,
+        "Memory Type Information overflow: type 0x%x requested 0x%x pages, bin size 0x%x pages\n",
+        Previous[Index].Type,
+        Pages[Previous[Index].Type],
+        Previous[Index].NumberOfPages
+        ));
+    }
+  }
+}
+
+/**
+  Drop the unused MemoryTypeInformation variable.
+
+  Payload entry always rebuilds the Memory Type Information HOB from the PCD
+  quotas, so a BDS auto-tune write cannot take effect on the next boot.
+**/
+STATIC
+VOID
+ClearMemoryTypeInformationVariable (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  Status = gRT->SetVariable (
+                  EFI_MEMORY_TYPE_INFORMATION_VARIABLE_NAME,
+                  &gEfiMemoryTypeInformationGuid,
+                  0,
+                  0,
+                  NULL
+                  );
+  if (!EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_INFO, "Cleared unused MemoryTypeInformation variable\n"));
+  }
 }
 
 /**
@@ -58,6 +321,9 @@ CbTimestampExitBootServices (
   IN VOID       *Context
   )
 {
+  MeasureMemoryTypeInformationUse ();
+  LogMemoryTypeInformationOverflow ();
+  ClearMemoryTypeInformationVariable ();
   CbTimestampAdd (CB_TIMESTAMP_EDK2_EXIT_BOOT);
 }
 
@@ -486,6 +752,7 @@ PlatformBootManagerBeforeConsole (
   BOOLEAN                       ConsoleInitialized;
 
   CbTimestampAdd (CB_TIMESTAMP_EDK2_BDS_START);
+  ClearMemoryTypeInformationVariable ();
   if (mReadyToBootEvent == NULL) {
     EfiCreateEventReadyToBootEx (
       TPL_CALLBACK,

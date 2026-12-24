@@ -536,6 +536,48 @@ InitPayloadSerial (
 }
 
 /**
+  Return the aligned Memory Type Information bin size for the PCD quotas.
+
+  @return  Bin size in bytes, including runtime allocation padding.
+**/
+STATIC
+UINT64
+CalculateMemoryTypeInformationBinSize (
+  VOID
+  )
+{
+  UINTN            Index;
+  UINT64           TotalSize;
+  UINT64           Granularity;
+  UINT32           Pages;
+  EFI_MEMORY_TYPE  Type;
+
+  TotalSize = 0;
+  for (Index = 0; mDefaultMemoryTypeInformation[Index].Type != EfiMaxMemoryType; Index++) {
+    Pages = mDefaultMemoryTypeInformation[Index].NumberOfPages;
+    if (Pages == 0) {
+      continue;
+    }
+
+    Type        = (EFI_MEMORY_TYPE)mDefaultMemoryTypeInformation[Index].Type;
+    Granularity = DEFAULT_PAGE_ALLOCATION_GRANULARITY;
+    if ((Type == EfiReservedMemoryType) ||
+        (Type == EfiACPIMemoryNVS) ||
+        (Type == EfiRuntimeServicesCode) ||
+        (Type == EfiRuntimeServicesData))
+    {
+      Granularity = RUNTIME_PAGE_ALLOCATION_GRANULARITY;
+    }
+
+    Pages      = (UINT32)EFI_SIZE_TO_PAGES (ALIGN_VALUE (EFI_PAGES_TO_SIZE ((UINTN)Pages), Granularity));
+    TotalSize += EFI_PAGES_TO_SIZE ((UINTN)Pages);
+    TotalSize  = ALIGN_VALUE (TotalSize, Granularity);
+  }
+
+  return TotalSize;
+}
+
+/**
    Callback function to build resource descriptor HOB
 
    This function build a HOB based on the memory map entry info.
@@ -849,7 +891,10 @@ _ModuleEntryPoint (
   UINTN                               HobMemTop;
   EFI_PEI_HOB_POINTERS                Hob;
   EFI_HOB_HANDOFF_INFO_TABLE          *HobInfo;
+  UINT64                              BinSize;
+  UINTN                               BinBase;
   UINTN                               PreferredHobMemBase;
+  EFI_RESOURCE_ATTRIBUTE_TYPE         BinAttribute;
 
   Status = PcdSet64S (PcdBootloaderParameter, BootloaderParameter);
   ASSERT_EFI_ERROR (Status);
@@ -895,7 +940,31 @@ _ModuleEntryPoint (
       ));
   }
 
-  HobInfo = HobConstructor ((VOID *)MemBase, (VOID *)HobMemTop, (VOID *)HobMemBase, (VOID *)HobMemTop);
+  BinSize = CalculateMemoryTypeInformationBinSize ();
+  if ((BinSize == 0) || (BinSize >= (HobMemTop - HobMemBase)) ||
+      ((HobMemTop - HobMemBase - BinSize) < SIZE_1MB))
+  {
+    DEBUG ((
+      DEBUG_ERROR,
+      "Firmware workspace is too small for Memory Type Information bins, BinSize = 0x%llx\n",
+      BinSize
+      ));
+    CpuDeadLoop ();
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  BinBase = HobMemTop - (UINTN)BinSize;
+  DEBUG ((
+    DEBUG_INFO,
+    "Firmware workspace 0x%llx-0x%llx, HOB heap ends at 0x%llx, bins 0x%llx-0x%llx\n",
+    (UINT64)HobMemBase,
+    (UINT64)HobMemTop,
+    (UINT64)BinBase,
+    (UINT64)BinBase,
+    (UINT64)HobMemTop
+    ));
+
+  HobInfo = HobConstructor ((VOID *)MemBase, (VOID *)HobMemTop, (VOID *)HobMemBase, (VOID *)BinBase);
 
   //
   // Publish the serial GUID HOB now that the HOB list exists.
@@ -926,6 +995,27 @@ _ModuleEntryPoint (
     mDefaultMemoryTypeInformation,
     sizeof (mDefaultMemoryTypeInformation)
     );
+
+  BinAttribute = EFI_RESOURCE_ATTRIBUTE_PRESENT |
+                 EFI_RESOURCE_ATTRIBUTE_INITIALIZED |
+                 EFI_RESOURCE_ATTRIBUTE_TESTED |
+                 EFI_RESOURCE_ATTRIBUTE_UNCACHEABLE |
+                 EFI_RESOURCE_ATTRIBUTE_WRITE_COMBINEABLE |
+                 EFI_RESOURCE_ATTRIBUTE_WRITE_THROUGH_CACHEABLE |
+                 EFI_RESOURCE_ATTRIBUTE_WRITE_BACK_CACHEABLE;
+  BuildResourceDescriptorWithOwnerHob (
+    EFI_RESOURCE_SYSTEM_MEMORY,
+    BinAttribute,
+    BinBase,
+    BinSize,
+    &gEfiMemoryTypeInformationGuid
+    );
+  DEBUG ((
+    DEBUG_INFO,
+    "Memory Type Information bins at 0x%llx size 0x%llx\n",
+    (UINT64)BinBase,
+    BinSize
+    ));
 
   // Load the DXE Core
   Status = LoadDxeCore (&DxeCoreEntryPoint);

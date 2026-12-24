@@ -59,6 +59,7 @@
 [Guids]
   gEfiEndOfDxeEventGroupGuid
   gEfiEventExitBootServicesGuid
+  gEfiMemoryTypeInformationGuid
   gUefiShellFileGuid
   gUefiPayloadBootSplashGuid
 
