@@ -1,0 +1,32 @@
+## @file
+#  PciHostBridgeLib instance that adopts coreboot 0x004d root apertures.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = PciHostBridgeLibHandoff
+  FILE_GUID                      = 7C1A9E44-2B80-4D15-9F36-A8C0E1B47D22
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PciHostBridgeLib
+
+[Sources]
+  PciHostBridgeLibHandoff.c
+
+[Packages]
+  MdeModulePkg/MdeModulePkg.dec
+  MdePkg/MdePkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  HobLib
+  MemoryAllocationLib
+
+[Guids]
+  gUefiPayloadPciResourceHandoffHobGuid
