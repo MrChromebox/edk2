@@ -21,7 +21,8 @@ typedef struct {
 } PAYLOAD_MEMORY_RANGE;
 
 STATIC PAYLOAD_MEMORY_RANGE  mMemoryRanges[MAX_MEMORY_MAP_ENTRIES];
-STATIC UINTN                 mMemoryRangeCount = 0;
+STATIC UINTN                 mMemoryRangeCount   = 0;
+STATIC BOOLEAN               mPayloadSerialReady = FALSE;
 
 STATIC
 BOOLEAN
@@ -731,6 +732,58 @@ BuildGenericHob (
 }
 
 /**
+  Bring up payload serial output from the coreboot UART record.
+
+  Serial PCDs are programmed before library constructors so DEBUG works
+  even when the HOB list does not exist yet. After HOBs are available the
+  serial GUID HOB is published for DXE.
+**/
+STATIC
+VOID
+InitPayloadSerial (
+  VOID
+  )
+{
+  EFI_STATUS                          Status;
+  SERIAL_PORT_INFO                    SerialPortInfo;
+  UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO  *UniversalSerialPort;
+
+  Status = ParseSerialInfo (&SerialPortInfo);
+  if (!EFI_ERROR (Status)) {
+    if (GetHobList () != NULL) {
+      if (GetFirstGuidHob (&gUniversalPayloadSerialPortInfoGuid) == NULL) {
+        UniversalSerialPort = BuildGuidHob (&gUniversalPayloadSerialPortInfoGuid, sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO));
+        ASSERT (UniversalSerialPort != NULL);
+        UniversalSerialPort->Header.Revision = UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO_REVISION;
+        UniversalSerialPort->Header.Length   = sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO);
+        UniversalSerialPort->UseMmio         = (SerialPortInfo.Type == 1) ? FALSE : TRUE;
+        UniversalSerialPort->RegisterBase    = SerialPortInfo.BaseAddr;
+        UniversalSerialPort->BaudRate        = SerialPortInfo.Baud;
+        UniversalSerialPort->RegisterStride  = (UINT8)SerialPortInfo.RegWidth;
+      }
+    }
+
+    Status = PcdSetBoolS (PcdSerialUseMmio, (BOOLEAN)(SerialPortInfo.Type != 1));
+    ASSERT_EFI_ERROR (Status);
+    Status = PcdSet64S (PcdSerialRegisterBase, SerialPortInfo.BaseAddr);
+    ASSERT_EFI_ERROR (Status);
+    Status = PcdSet32S (PcdSerialBaudRate, SerialPortInfo.Baud);
+    ASSERT_EFI_ERROR (Status);
+    Status = PcdSet32S (PcdSerialRegisterStride, SerialPortInfo.RegWidth);
+    ASSERT_EFI_ERROR (Status);
+    if (SerialPortInfo.InputHertz > 0) {
+      Status = PcdSet32S (PcdSerialClockRate, SerialPortInfo.InputHertz);
+      ASSERT_EFI_ERROR (Status);
+    }
+  }
+
+  if (!mPayloadSerialReady) {
+    ProcessLibraryConstructorList ();
+    mPayloadSerialReady = TRUE;
+  }
+}
+
+/**
   Entry point to the C language phase of UEFI payload.
 
   @param[in]   BootloaderParameter    The starting address of bootloader parameter block.
@@ -743,15 +796,13 @@ _ModuleEntryPoint (
   IN UINTN  BootloaderParameter
   )
 {
-  EFI_STATUS                          Status;
-  PHYSICAL_ADDRESS                    DxeCoreEntryPoint;
-  UINTN                               MemBase;
-  UINTN                               HobMemBase;
-  UINTN                               HobMemTop;
-  EFI_PEI_HOB_POINTERS                Hob;
-  SERIAL_PORT_INFO                    SerialPortInfo;
-  UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO  *UniversalSerialPort;
-  EFI_HOB_HANDOFF_INFO_TABLE          *HobInfo;
+  EFI_STATUS                  Status;
+  PHYSICAL_ADDRESS            DxeCoreEntryPoint;
+  UINTN                       MemBase;
+  UINTN                       HobMemBase;
+  UINTN                       HobMemTop;
+  EFI_PEI_HOB_POINTERS        Hob;
+  EFI_HOB_HANDOFF_INFO_TABLE  *HobInfo;
 
   Status = PcdSet64S (PcdBootloaderParameter, BootloaderParameter);
   ASSERT_EFI_ERROR (Status);
@@ -760,6 +811,11 @@ _ModuleEntryPoint (
 
   // Initialize floating point operating environment to be compliant with UEFI spec.
   InitializeFloatingPointUnits ();
+
+  //
+  // Bring UART up so failures before HOB setup are visible.
+  //
+  InitPayloadSerial ();
 
   // HOB region is used for HOB and memory allocation for this module
   MemBase    = PcdGet32 (PcdPayloadFdMemBase);
@@ -780,30 +836,9 @@ _ModuleEntryPoint (
   HobInfo = HobConstructor ((VOID *)MemBase, (VOID *)HobMemTop, (VOID *)HobMemBase, (VOID *)HobMemTop);
 
   //
-  // Build serial port info
+  // Publish the serial GUID HOB now that the HOB list exists.
   //
-  Status = ParseSerialInfo (&SerialPortInfo);
-  if (!EFI_ERROR (Status)) {
-    UniversalSerialPort = BuildGuidHob (&gUniversalPayloadSerialPortInfoGuid, sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO));
-    ASSERT (UniversalSerialPort != NULL);
-    UniversalSerialPort->Header.Revision = UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO_REVISION;
-    UniversalSerialPort->Header.Length   = sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO);
-    UniversalSerialPort->UseMmio         = (SerialPortInfo.Type == 1) ? FALSE : TRUE;
-    UniversalSerialPort->RegisterBase    = SerialPortInfo.BaseAddr;
-    UniversalSerialPort->BaudRate        = SerialPortInfo.Baud;
-    UniversalSerialPort->RegisterStride  = (UINT8)SerialPortInfo.RegWidth;
-    // Set PCD here (vs in PlatformHookLib.c) to avoid adding a new field to UniversalSerialPort struct
-    if (SerialPortInfo.InputHertz > 0) {
-      Status = PcdSet32S (PcdSerialClockRate, SerialPortInfo.InputHertz);
-      if (RETURN_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "Failed to set PcdSerialClockRate; Status = %r\n", Status));
-        return Status;
-      }
-    }
-  }
-
-  // The library constructors might depend on serial port, so call it after serial port hob
-  ProcessLibraryConstructorList ();
+  InitPayloadSerial ();
   DEBUG ((DEBUG_INFO, "sizeof(UINTN) = 0x%x\n", sizeof (UINTN)));
   DEBUG ((DEBUG_INFO, "MemBase       = 0x%llx\n", (UINT64)MemBase));
   DEBUG ((DEBUG_INFO, "HobMemBase    = 0x%llx\n", (UINT64)HobMemBase));
