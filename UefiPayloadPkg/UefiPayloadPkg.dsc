@@ -40,7 +40,7 @@
   DEFINE BOOT_MANAGER_ESCAPE          = FALSE
   DEFINE ATA_ENABLE                   = TRUE
   DEFINE SD_ENABLE                    = TRUE
-  DEFINE PS2_MOUSE_ENABLE             = TRUE
+  DEFINE PS2_MOUSE_ENABLE             = FALSE
   # Skip the slow 8042 probe when the bootloader already initialized PS/2.
   DEFINE PS2_FAST_INIT                = FALSE
   DEFINE PRIORITIZE_INTERNAL          = FALSE
