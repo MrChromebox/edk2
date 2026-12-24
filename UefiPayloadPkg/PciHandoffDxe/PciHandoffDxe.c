@@ -989,12 +989,127 @@ GetOwnerBusRange (
 }
 
 /**
+  Read First VF Offset and VF Stride after programming NumVFs.
+
+  Those fields are unused while NumVFs is 0, and they may change with
+  NumVFs or ARI Capable Hierarchy. Program ARI the same way PrepareSriov()
+  will, write NumVFs = TotalVFs, read the routing, then restore NumVFs
+  and the original ARI bit. VF Enable stays clear.
+
+  @param[in]  Func     Table function whose SR-IOV capability is live.
+  @param[out] FirstVf  First VF Offset for TotalVFs.
+  @param[out] Stride   VF Stride for TotalVFs.
+
+  @retval EFI_SUCCESS       Routing fields were read.
+  @retval EFI_DEVICE_ERROR  VFs are enabled or the capability is missing.
+**/
+STATIC
+EFI_STATUS
+ReadProgrammedSriovRouting (
+  IN  struct cb_pci_function  *Func,
+  OUT UINT16                  *FirstVf,
+  OUT UINT16                  *Stride
+  )
+{
+  UINT64  Address;
+  UINT64  AriAddress;
+  UINT16  Sriov;
+  UINT16  AriSriov;
+  UINT16  Control;
+  UINT16  AriControl;
+  UINT16  OldNumVfs;
+  UINT16  AriCap;
+  UINT16  Pf0AriCap;
+  UINT8   Pf0DevFn;
+
+  Address = PciAddr (Func->segment, Func->bus, Func->devfn, 0);
+  Sriov   = Func->sriov_cap;
+  if (Sriov == 0) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  Control = PciSegmentRead16 (Address + Sriov + EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL);
+  if ((Control & BIT0) != 0) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "PCI handoff SR-IOV VFs already enabled at %02x:%02x.%x\n",
+      Func->bus,
+      Func->devfn >> 3,
+      Func->devfn & 7
+      ));
+    return EFI_DEVICE_ERROR;
+  }
+
+  Pf0DevFn   = Func->devfn & 0xF8;
+  AriAddress = PciAddr (Func->segment, Func->bus, Pf0DevFn, 0);
+  AriSriov   = FindExtendedCap (AriAddress, EFI_PCIE_CAPABILITY_ID_SRIOV);
+  if (AriSriov == 0) {
+    AriAddress = Address;
+    AriSriov   = Sriov;
+  }
+
+  AriControl = PciSegmentRead16 (AriAddress + AriSriov + EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL);
+  if ((AriControl & BIT0) != 0) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "PCI handoff SR-IOV VFs already enabled at %02x:%02x.%x\n",
+      Func->bus,
+      Pf0DevFn >> 3,
+      Pf0DevFn & 7
+      ));
+    return EFI_DEVICE_ERROR;
+  }
+
+  AriCap    = FindExtendedCap (Address, EFI_PCIE_CAPABILITY_ID_ARI);
+  Pf0AriCap = FindExtendedCap (AriAddress, EFI_PCIE_CAPABILITY_ID_ARI);
+  if (PcdGetBool (PcdAriSupport) && ((AriCap != 0) || (Pf0AriCap != 0)) &&
+      ((AriControl & EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL_ARI_HIERARCHY) == 0))
+  {
+    PciSegmentWrite16 (
+      AriAddress + AriSriov + EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL,
+      AriControl | EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL_ARI_HIERARCHY
+      );
+  }
+
+  OldNumVfs = PciSegmentRead16 (Address + Sriov + EFI_PCIE_CAPABILITY_ID_SRIOV_NUMVFS);
+  PciSegmentWrite16 (
+    Address + Sriov + EFI_PCIE_CAPABILITY_ID_SRIOV_NUMVFS,
+    Func->total_vfs
+    );
+  *FirstVf = PciSegmentRead16 (Address + Sriov + EFI_PCIE_CAPABILITY_ID_SRIOV_FIRSTVF);
+  *Stride  = PciSegmentRead16 (Address + Sriov + EFI_PCIE_CAPABILITY_ID_SRIOV_VFSTRIDE);
+  PciSegmentWrite16 (Address + Sriov + EFI_PCIE_CAPABILITY_ID_SRIOV_NUMVFS, OldNumVfs);
+
+  if (PcdGetBool (PcdAriSupport) && ((AriCap != 0) || (Pf0AriCap != 0)) &&
+      ((AriControl & EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL_ARI_HIERARCHY) == 0))
+  {
+    PciSegmentWrite16 (
+      AriAddress + AriSriov + EFI_PCIE_CAPABILITY_ID_SRIOV_CONTROL,
+      AriControl
+      );
+  }
+
+  if (*FirstVf == 0) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "PCI handoff SR-IOV First VF Offset is 0 at %02x:%02x.%x\n",
+      Func->bus,
+      Func->devfn >> 3,
+      Func->devfn & 7
+      ));
+    return EFI_DEVICE_ERROR;
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
   Verify SR-IOV routing fields and VF bus range against live config.
 
   The table records TotalVFs, First VF Offset, VF Stride, and the
-  resulting VF bus start and end. Those values must match the live
-  capability, and the VF buses must lie inside the parent bridge or
-  root bus range.
+  resulting VF bus start and end. Offset and stride are read after
+  programming NumVFs and ARI Capable Hierarchy. The VF buses must lie
+  inside the parent bridge or root bus range.
 
   @param[in] Roots          Table root array.
   @param[in] RootCount      Number of table roots.
@@ -1015,16 +1130,17 @@ VerifySriovBuses (
   IN struct cb_pci_function  *Func
   )
 {
-  UINT64  Address;
-  UINT16  TotalVfs;
-  UINT16  FirstVf;
-  UINT16  Stride;
-  UINT32  FirstRid;
-  UINT32  LastRid;
-  UINT8   BusStart;
-  UINT8   BusEnd;
-  UINT8   VfBusStart;
-  UINT8   VfBusEnd;
+  EFI_STATUS  Status;
+  UINT64      Address;
+  UINT16      TotalVfs;
+  UINT16      FirstVf;
+  UINT16      Stride;
+  UINT32      FirstRid;
+  UINT32      LastRid;
+  UINT8       BusStart;
+  UINT8       BusEnd;
+  UINT8       VfBusStart;
+  UINT8       VfBusEnd;
 
   if (Func->sriov_cap == 0) {
     if ((Func->total_vfs != 0) ||
@@ -1048,10 +1164,42 @@ VerifySriovBuses (
 
   Address  = PciAddr (Func->segment, Func->bus, Func->devfn, 0);
   TotalVfs = PciSegmentRead16 (Address + Func->sriov_cap + EFI_PCIE_CAPABILITY_ID_SRIOV_TOTALVFS);
-  FirstVf  = PciSegmentRead16 (Address + Func->sriov_cap + EFI_PCIE_CAPABILITY_ID_SRIOV_FIRSTVF);
-  Stride   = PciSegmentRead16 (Address + Func->sriov_cap + EFI_PCIE_CAPABILITY_ID_SRIOV_VFSTRIDE);
-  if ((TotalVfs != Func->total_vfs) ||
-      (FirstVf != Func->first_vf_offset) ||
+  if (TotalVfs != Func->total_vfs) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "PCI handoff SR-IOV TotalVFs mismatch at %02x:%02x.%x\n",
+      Func->bus,
+      Func->devfn >> 3,
+      Func->devfn & 7
+      ));
+    return EFI_DEVICE_ERROR;
+  }
+
+  if (Func->total_vfs == 0) {
+    if ((Func->first_vf_offset != 0) ||
+        (Func->vf_stride != 0) ||
+        (Func->vf_bus_start != 0) ||
+        (Func->vf_bus_end != 0))
+    {
+      DEBUG ((
+        DEBUG_ERROR,
+        "PCI handoff VF bus range recorded without VFs at %02x:%02x.%x\n",
+        Func->bus,
+        Func->devfn >> 3,
+        Func->devfn & 7
+        ));
+      return EFI_DEVICE_ERROR;
+    }
+
+    return EFI_SUCCESS;
+  }
+
+  Status = ReadProgrammedSriovRouting (Func, &FirstVf, &Stride);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if ((FirstVf != Func->first_vf_offset) ||
       (Stride != Func->vf_stride))
   {
     DEBUG ((
@@ -1064,19 +1212,16 @@ VerifySriovBuses (
     return EFI_DEVICE_ERROR;
   }
 
-  if ((Func->total_vfs == 0) || (Func->vf_stride == 0)) {
-    if ((Func->vf_bus_start != 0) || (Func->vf_bus_end != 0)) {
-      DEBUG ((
-        DEBUG_ERROR,
-        "PCI handoff VF bus range recorded without VFs at %02x:%02x.%x\n",
-        Func->bus,
-        Func->devfn >> 3,
-        Func->devfn & 7
-        ));
-      return EFI_DEVICE_ERROR;
-    }
-
-    return EFI_SUCCESS;
+  if ((Func->total_vfs > 1) && (Func->vf_stride == 0)) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "PCI handoff VF stride is 0 with TotalVFs %u at %02x:%02x.%x\n",
+      Func->total_vfs,
+      Func->bus,
+      Func->devfn >> 3,
+      Func->devfn & 7
+      ));
+    return EFI_DEVICE_ERROR;
   }
 
   FirstRid = ((UINT32)Func->bus << 8) + Func->devfn + Func->first_vf_offset;
