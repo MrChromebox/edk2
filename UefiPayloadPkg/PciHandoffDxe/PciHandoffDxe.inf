@@ -1,0 +1,57 @@
+## @file
+#  PCI enumerator that adopts the coreboot 0x004d assignment table.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = PciHandoffDxe
+  FILE_GUID                      = 4E8B2C71-9A05-4F63-B1D8-6C27E0A94F15
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = PciHandoffEntryPoint
+
+[Sources]
+  PciHandoff.h
+  PciHandoffDxe.c
+  PciIo.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  MemoryAllocationLib
+  PcdLib
+  PciSegmentLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+  HobLib
+  DxeServicesTableLib
+
+[Guids]
+  gUefiPayloadPciResourceHandoffHobGuid
+
+[Protocols]
+  gEfiPciIoProtocolGuid                           ## BY_START
+  gEfiDevicePathProtocolGuid                      ## BY_START
+  gEfiPciHostBridgeResourceAllocationProtocolGuid ## TO_START
+  gEfiPciRootBridgeIoProtocolGuid                 ## TO_START
+  gEfiPciEnumerationCompleteProtocolGuid          ## PRODUCES
+
+[Pcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdSrIovSupport
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAriSupport
+  gEfiMdeModulePkgTokenSpaceGuid.PcdSrIovSystemPageSize
+  gUefiPayloadPkgTokenSpaceGuid.PcdPciHandoffLoadOptionRoms
+
+[Depex]
+  TRUE
