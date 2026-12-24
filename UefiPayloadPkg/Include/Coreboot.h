@@ -397,7 +397,16 @@ struct cb_tpm_physical_presence {
 	UINT8 ppi_version;	/* BCD encoded */
 } __attribute__((packed));
 
-#define CB_TAG_TPM_FIFO  0x004c
+#define CB_TAG_TPM_FIFO              0x004c
+#define CB_TAG_PCI_RESOURCE_HANDOFF  0x004d
+
+#define CB_PCI_RESOURCE_HANDOFF_REVISION   1
+#define CB_PCI_HANDOFF_MAX_BARS            6
+
+#define CB_PCI_BAR_IO           BIT0
+#define CB_PCI_BAR_MEM64        BIT1
+#define CB_PCI_BAR_PREFETCH     BIT2
+#define CB_PCI_BAR_IMPLEMENTED  BIT3
 
 /*
  * FIFO TPM coreboot probed. Layout matches struct lb_tpm_fifo.
@@ -425,5 +434,81 @@ struct cb_tpm_fifo {
 		} i2c;
 	};
 } __attribute__((packed));
+
+/*
+ * PCI resource handoff. A missing record means a legacy producer.
+ * Duplicate records of the same tag are invalid.
+ */
+struct cb_pci_bar {
+  UINT64    base;
+  UINT64    size;
+  UINT32    flags;
+  UINT32    reserved;
+} __attribute__ ((packed));
+
+/*
+ * mem_* and pmem_* are the two MMIO windows a payload host bridge can
+ * claim. When ecam_size is nonzero, mem_* holds ranges below ECAM and
+ * pmem_* holds ranges above ECAM, including non-prefetchable BARs.
+ * Prefetch is recorded on each BAR with CB_PCI_BAR_PREFETCH. When
+ * ecam_size is zero, mem_* is non-prefetchable and pmem_* is
+ * prefetchable.
+ */
+struct cb_pci_root {
+  UINT16    segment;
+  UINT8     bus_start;
+  UINT8     bus_end;
+  UINT32    reserved;
+  UINT64    ecam_base;
+  UINT64    ecam_size;
+  UINT64    io_base;
+  UINT64    io_size;
+  UINT64    mem_base;
+  UINT64    mem_size;
+  UINT64    mem64_base;
+  UINT64    mem64_size;
+  UINT64    pmem_base;
+  UINT64    pmem_size;
+  UINT64    pmem64_base;
+  UINT64    pmem64_size;
+} __attribute__ ((packed));
+
+struct cb_pci_function {
+  UINT16               segment;
+  UINT8                bus;
+  UINT8                devfn;
+  UINT16               vendor;
+  UINT16               device;
+  UINT8                header_type;
+  UINT8                primary;
+  UINT8                secondary;
+  UINT8                subordinate;
+  struct cb_pci_bar    bar[CB_PCI_HANDOFF_MAX_BARS];
+  struct cb_pci_bar    rom;
+  UINT64               io_base;
+  UINT64               io_limit;
+  UINT64               mem_base;
+  UINT64               mem_limit;
+  UINT64               pmem_base;
+  UINT64               pmem_limit;
+  UINT16               sriov_cap;
+  UINT16               total_vfs;
+  UINT16               first_vf_offset;
+  UINT16               vf_stride;
+  UINT8                vf_bus_start;
+  UINT8                vf_bus_end;
+  UINT16               reserved2;
+  /* vf_bar.size is TotalVFs times the per-VF BAR size. */
+  struct cb_pci_bar    vf_bar[CB_PCI_HANDOFF_MAX_BARS];
+} __attribute__ ((packed));
+
+struct cb_pci_resource_handoff {
+  UINT32    tag;
+  UINT32    size;
+  UINT32    revision;
+  UINT32    root_count;
+  UINT32    function_count;
+  UINT32    reserved;
+} __attribute__ ((packed));
 
 #endif // _COREBOOT_PEI_H_INCLUDED_

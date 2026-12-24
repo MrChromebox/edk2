@@ -17,6 +17,7 @@
 #include <Library/SmmStoreParseLib.h>
 #include <IndustryStandard/Acpi.h>
 #include <UniversalPayload/PciRootBridges.h>
+#include <Coreboot.h>
 
 /**
   This function retrieves the parameter base address from boot loader.
@@ -443,5 +444,27 @@ ParseTpmFifoInfo (
     return RETURN_INVALID_PARAMETER;
   }
 
+  return RETURN_NOT_FOUND;
+}
+
+/**
+  Slim Bootloader does not publish a PCI resource handoff.
+
+  @retval RETURN_NOT_FOUND  Always, unless an output pointer is NULL.
+**/
+RETURN_STATUS
+EFIAPI
+ParsePciResourceHandoff (
+  OUT PCI_RESOURCE_HANDOFF_HOB  *Hob,
+  OUT struct cb_pci_root        **Roots,
+  OUT struct cb_pci_function    **Functions
+  )
+{
+  if ((Hob == NULL) || (Roots == NULL) || (Functions == NULL)) {
+    return RETURN_INVALID_PARAMETER;
+  }
+
+  *Roots     = NULL;
+  *Functions = NULL;
   return RETURN_NOT_FOUND;
 }

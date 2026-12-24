@@ -20,6 +20,7 @@
 #include <Guid/TcgPhysicalPresenceGuid.h>
 #include <Guid/BootMediaInfoGuid.h>
 #include <Guid/TpmFifoHob.h>
+#include <Guid/PciResourceHandoffHob.h>
 
 #define GET_BOOTLOADER_PARAMETER()  PcdGet64 (PcdBootloaderParameter)
 
@@ -265,4 +266,27 @@ RETURN_STATUS
 EFIAPI
 ParseTpmFifoInfo (
   OUT TPM_FIFO_INFO  *Info
+  );
+
+/**
+  Find the optional PCI resource assignment table.
+
+  @param  Hob                    Parsed table header, if found.
+  @param  Roots                  Pointer to the root array inside the table.
+  @param  Functions              Pointer to the function array inside the table.
+
+  @retval RETURN_SUCCESS            The record was found and is well formed.
+  @retval RETURN_INVALID_PARAMETER  An output pointer is NULL.
+  @retval RETURN_NOT_FOUND          The record is absent.
+  @retval RETURN_UNSUPPORTED        The record is malformed, duplicated, has no
+                                    roots, has a duplicate function BDF, or has a
+                                    function whose segment is absent from the
+                                    root list.
+**/
+RETURN_STATUS
+EFIAPI
+ParsePciResourceHandoff (
+  OUT PCI_RESOURCE_HANDOFF_HOB  *Hob,
+  OUT struct cb_pci_root        **Roots,
+  OUT struct cb_pci_function    **Functions
   );

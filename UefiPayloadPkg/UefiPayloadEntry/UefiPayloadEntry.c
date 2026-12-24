@@ -654,6 +654,11 @@ BuildHobFromBl (
   TCG_PHYSICAL_PRESENCE_INFO        *NewPhysicalPresenceInfo;
   TPM_FIFO_INFO                     TpmFifo;
   TPM_FIFO_INFO                     *NewTpmFifo;
+  PCI_RESOURCE_HANDOFF_HOB          PciHandoff;
+  PCI_RESOURCE_HANDOFF_HOB          *NewPciHandoff;
+  struct cb_pci_root                *PciRoots;
+  struct cb_pci_function            *PciFunctions;
+  UINTN                             PciHobSize;
   BOOT_MEDIA_INFO                   BootMediaInfo;
   BOOT_MEDIA_INFO                   *NewBootMediaInfo;
   EFI_PEI_GRAPHICS_INFO_HOB         GfxInfo;
@@ -756,6 +761,31 @@ BuildHobFromBl (
     NewTpmFifo = BuildGuidHob (&gUefiPayloadTpmFifoHobGuid, sizeof (TpmFifo));
     ASSERT (NewTpmFifo != NULL);
     CopyMem (NewTpmFifo, &TpmFifo, sizeof (TpmFifo));
+  }
+
+  //
+  // Optional PCI resource record. A missing record keeps the legacy path.
+  //
+  Status = ParsePciResourceHandoff (&PciHandoff, &PciRoots, &PciFunctions);
+  if (!EFI_ERROR (Status)) {
+    PciHobSize = sizeof (PciHandoff) +
+                 (PciHandoff.RootCount * sizeof (*PciRoots)) +
+                 (PciHandoff.FunctionCount * sizeof (*PciFunctions));
+    NewPciHandoff = BuildGuidHob (&gUefiPayloadPciResourceHandoffHobGuid, PciHobSize);
+    ASSERT (NewPciHandoff != NULL);
+    CopyMem (NewPciHandoff, &PciHandoff, sizeof (PciHandoff));
+    CopyMem (
+      (UINT8 *)NewPciHandoff + sizeof (PciHandoff),
+      PciRoots,
+      PciHandoff.RootCount * sizeof (*PciRoots)
+      );
+    CopyMem (
+      (UINT8 *)NewPciHandoff + sizeof (PciHandoff) + (PciHandoff.RootCount * sizeof (*PciRoots)),
+      PciFunctions,
+      PciHandoff.FunctionCount * sizeof (*PciFunctions)
+      );
+  } else if (Status != RETURN_NOT_FOUND) {
+    DEBUG ((DEBUG_ERROR, "Ignoring malformed PCI resource handoff, Status = %r\n", Status));
   }
 
   //

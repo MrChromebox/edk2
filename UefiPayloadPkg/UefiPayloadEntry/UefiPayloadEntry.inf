@@ -78,6 +78,7 @@
   gEfiTcgPhysicalPresenceInfoHobGuid
   gTcgEvent2EntryHobGuid
   gUefiPayloadTpmFifoHobGuid
+  gUefiPayloadPciResourceHandoffHobGuid
   gEfiBootMediaInfoHobGuid
 
 [FeaturePcd.IA32]
