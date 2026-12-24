@@ -344,7 +344,11 @@ INF MdeModulePkg/Logo/LogoDxe.inf
 #
 # PCI Support
 #
+!if $(PCI_RESOURCE_HANDOFF) == TRUE
+INF UefiPayloadPkg/PciHandoffDxe/PciHandoffDxe.inf
+!else
 INF MdeModulePkg/Bus/Pci/PciBusDxe/PciBusDxe.inf
+!endif
 INF MdeModulePkg/Bus/Pci/PciHostBridgeDxe/PciHostBridgeDxe.inf
 
 #
@@ -380,7 +384,7 @@ INF UefiPayloadPkg/PlatformGopPolicy/PlatformGopPolicy.inf
 !endif
 INF UefiPayloadPkg/GraphicsOutputDxe/GraphicsOutputDxe.inf
 
-!if $(LOAD_OPTION_ROMS) == TRUE
+!if $(LOAD_OPTION_ROMS) == TRUE && $(PCI_RESOURCE_HANDOFF) == FALSE
 INF UefiPayloadPkg/PciPlatformDxe/PciPlatformDxe.inf
 !endif
 

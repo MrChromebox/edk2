@@ -116,3 +116,4 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase          ## PRODUCES
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialBaudRate              ## PRODUCES
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterStride        ## PRODUCES
+  gUefiPayloadPkgTokenSpaceGuid.PcdPciResourceHandoff           ## CONSUMES

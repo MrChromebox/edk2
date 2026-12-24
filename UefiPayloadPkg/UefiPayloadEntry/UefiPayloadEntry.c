@@ -31,6 +31,12 @@ MemoryRangeIsDram (
   IN UINT64  Size
   );
 
+STATIC
+EFI_STATUS
+VerifyPciHandoffEcam (
+  IN ACPI_BOARD_INFO  *AcpiBoardInfo
+  );
+
 EFI_MEMORY_TYPE_INFORMATION  mDefaultMemoryTypeInformation[] = {
   { EfiACPIReclaimMemory,   FixedPcdGet32 (PcdMemoryTypeEfiACPIReclaimMemory)   },
   { EfiACPIMemoryNVS,       FixedPcdGet32 (PcdMemoryTypeEfiACPIMemoryNVS)       },
@@ -785,7 +791,17 @@ BuildHobFromBl (
       PciHandoff.FunctionCount * sizeof (*PciFunctions)
       );
   } else if (Status != RETURN_NOT_FOUND) {
+    if (PcdGetBool (PcdPciResourceHandoff)) {
+      DEBUG ((DEBUG_ERROR, "FATAL: malformed PCI resource handoff, Status = %r\n", Status));
+      ASSERT (FALSE);
+      CpuDeadLoop ();
+    }
+
     DEBUG ((DEBUG_ERROR, "Ignoring malformed PCI resource handoff, Status = %r\n", Status));
+  } else if (PcdGetBool (PcdPciResourceHandoff)) {
+    DEBUG ((DEBUG_ERROR, "FATAL: PCI_RESOURCE_HANDOFF requires a 0x004d table\n"));
+    ASSERT (FALSE);
+    CpuDeadLoop ();
   }
 
   //
@@ -832,6 +848,12 @@ BuildHobFromBl (
   AcpiBoardInfo = BuildHobFromAcpi (AcpiTableHob->Rsdp);
   ASSERT (AcpiBoardInfo != NULL);
 
+  Status = VerifyPciHandoffEcam (AcpiBoardInfo);
+  if (EFI_ERROR (Status)) {
+    ASSERT (FALSE);
+    CpuDeadLoop ();
+  }
+
   //
   // Parse memory info and build memory HOBs for reserved DRAM and MMIO
   //
@@ -865,6 +887,75 @@ BuildHobFromBl (
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Error when importing update capsules, Status = %r\n", Status));
     return Status;
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
+  Require the PCI handoff ECAM window to match ACPI MCFG.
+
+  Coreboot packs root apertures around the ECAM range published in 0x004d.
+  DXE config access and the GCD reservation use the MCFG base and size.
+  A mismatch can claim an aperture that covers ECAM.
+
+  @param[in] AcpiBoardInfo  ACPI board info that holds the MCFG window.
+
+  @retval EFI_SUCCESS            The table ECAM matches MCFG, or handoff is off.
+  @retval EFI_DEVICE_ERROR       The table ECAM disagrees with MCFG.
+**/
+STATIC
+EFI_STATUS
+VerifyPciHandoffEcam (
+  IN ACPI_BOARD_INFO  *AcpiBoardInfo
+  )
+{
+  EFI_HOB_GUID_TYPE         *GuidHob;
+  PCI_RESOURCE_HANDOFF_HOB  *Hob;
+  struct cb_pci_root        *Roots;
+  UINT32                    Index;
+
+  if (!PcdGetBool (PcdPciResourceHandoff)) {
+    return EFI_SUCCESS;
+  }
+
+  GuidHob = GetFirstGuidHob (&gUefiPayloadPciResourceHandoffHobGuid);
+  if (GuidHob == NULL) {
+    DEBUG ((DEBUG_ERROR, "FATAL: PCI_RESOURCE_HANDOFF requires a 0x004d table\n"));
+    return EFI_DEVICE_ERROR;
+  }
+
+  Hob   = (PCI_RESOURCE_HANDOFF_HOB *)GET_GUID_HOB_DATA (GuidHob);
+  Roots = (struct cb_pci_root *)(Hob + 1);
+  if (GET_GUID_HOB_DATA_SIZE (GuidHob) <
+      (sizeof (*Hob) + (Hob->RootCount * sizeof (*Roots))))
+  {
+    DEBUG ((DEBUG_ERROR, "FATAL: PCI resource handoff HOB is truncated\n"));
+    return EFI_DEVICE_ERROR;
+  }
+
+  if ((AcpiBoardInfo == NULL) ||
+      (AcpiBoardInfo->PcieBaseAddress == 0) ||
+      (AcpiBoardInfo->PcieBaseSize == 0))
+  {
+    DEBUG ((DEBUG_ERROR, "FATAL: PCI resource handoff requires an MCFG window\n"));
+    return EFI_DEVICE_ERROR;
+  }
+
+  for (Index = 0; Index < Hob->RootCount; Index++) {
+    if ((Roots[Index].ecam_base != AcpiBoardInfo->PcieBaseAddress) ||
+        (Roots[Index].ecam_size != AcpiBoardInfo->PcieBaseSize))
+    {
+      DEBUG ((
+        DEBUG_ERROR,
+        "FATAL: PCI handoff ECAM 0x%lx+0x%lx does not match MCFG 0x%lx+0x%lx\n",
+        Roots[Index].ecam_base,
+        Roots[Index].ecam_size,
+        AcpiBoardInfo->PcieBaseAddress,
+        AcpiBoardInfo->PcieBaseSize
+        ));
+      return EFI_DEVICE_ERROR;
+    }
   }
 
   return EFI_SUCCESS;

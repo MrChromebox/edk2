@@ -175,3 +175,9 @@ gUefiPayloadPkgTokenSpaceGuid.PcdPciAllocateMemoryAbove4GB|FALSE|BOOLEAN|0x00000
 #  default PK/KEK/db/dbx. If FALSE (legacy MrChromebox behavior), keys are
 #  enrolled but SecureBootEnable/SecureBoot remain disabled until toggled in setup.
 gUefiPayloadPkgTokenSpaceGuid.PcdSecureBootDefaultEnable|FALSE|BOOLEAN|0x0000002F
+
+## TRUE when the payload adopts the coreboot PCI resource assignment table.
+gUefiPayloadPkgTokenSpaceGuid.PcdPciResourceHandoff|FALSE|BOOLEAN|0x00000030
+
+## TRUE when the handoff enumerator may load PCI option ROMs.
+gUefiPayloadPkgTokenSpaceGuid.PcdPciHandoffLoadOptionRoms|FALSE|BOOLEAN|0x00000031

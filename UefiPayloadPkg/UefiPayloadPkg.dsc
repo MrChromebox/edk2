@@ -100,6 +100,7 @@
   # PCI options
   #
   DEFINE PCIE_BASE_SUPPORT            = TRUE
+  DEFINE PCI_RESOURCE_HANDOFF         = FALSE
 
   #
   # Serial port set up
@@ -794,6 +795,12 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdStatusCodeUseMemory|FALSE
   gEfiMdeModulePkgTokenSpaceGuid.PcdUse1GPageTable|TRUE
   gUefiPayloadPkgTokenSpaceGuid.PcdHandOffFdtEnable|$(HAND_OFF_FDT_ENABLE)
+!if $(PCI_RESOURCE_HANDOFF) == TRUE
+  gUefiPayloadPkgTokenSpaceGuid.PcdPciResourceHandoff|TRUE
+!if $(LOAD_OPTION_ROMS) == TRUE
+  gUefiPayloadPkgTokenSpaceGuid.PcdPciHandoffLoadOptionRoms|TRUE
+!endif
+!endif
 
 !if $(LVGL_ENABLE) == TRUE
   #
@@ -1361,11 +1368,19 @@
   #
   # PCI Support
   #
+!if $(PCI_RESOURCE_HANDOFF) == TRUE
+  UefiPayloadPkg/PciHandoffDxe/PciHandoffDxe.inf
+  MdeModulePkg/Bus/Pci/PciHostBridgeDxe/PciHostBridgeDxe.inf {
+    <LibraryClasses>
+      PciHostBridgeLib|UefiPayloadPkg/Library/PciHostBridgeLibHandoff/PciHostBridgeLibHandoff.inf
+  }
+!else
   MdeModulePkg/Bus/Pci/PciBusDxe/PciBusDxe.inf
   MdeModulePkg/Bus/Pci/PciHostBridgeDxe/PciHostBridgeDxe.inf {
     <LibraryClasses>
       PciHostBridgeLib|UefiPayloadPkg/Library/PciHostBridgeLib/PciHostBridgeLib.inf
   }
+!endif
 
   #
   # SCSI/ATA/IDE/DISK Support
@@ -1411,7 +1426,7 @@
   #
   # Support for loading Option ROMs from PCI-Express devices
   #
-!if $(LOAD_OPTION_ROMS) == TRUE
+!if $(LOAD_OPTION_ROMS) == TRUE && $(PCI_RESOURCE_HANDOFF) == FALSE
   UefiPayloadPkg/PciPlatformDxe/PciPlatformDxe.inf
 !endif
 
