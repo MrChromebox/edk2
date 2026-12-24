@@ -148,12 +148,12 @@ ChromeOsEcReadMemmapByte (
     if ((TestId1 == 'E') && (TestId2 == 'C')) {
       UseDirectLpc = TRUE;
       MethodDetermined = TRUE;
-      DEBUG ((DEBUG_INFO, "EcAcpiBattery: Using direct LPC memmap access (non-MEC EC: Link/Swanky/Wolf)\n"));
+      DEBUG ((DEBUG_INFO, "EcAcpiBattery: Using direct LPC memmap access (non-MEC EC)\n"));
     } else {
       // Direct LPC didn't work, will use ACPI method
       UseDirectLpc = FALSE;
       MethodDetermined = TRUE;
-      DEBUG ((DEBUG_INFO, "EcAcpiBattery: Direct LPC failed (read 0x%02x 0x%02x), using ACPI memmap access (MEC EC: Chell/Cyan)\n", TestId1, TestId2));
+      DEBUG ((DEBUG_INFO, "EcAcpiBattery: Direct LPC failed (read 0x%02x 0x%02x), using ACPI memmap access (MEC EC)\n", TestId1, TestId2));
     }
   }
 
@@ -331,4 +331,3 @@ GetChromeOsBatteryInfo (
 
   return EFI_SUCCESS;
 }
-
