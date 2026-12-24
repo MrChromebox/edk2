@@ -336,105 +336,203 @@ CollectAndClassifyMemoryMap (
 }
 
 /**
-   Callback function to find free and usable DRAM for HOB
-   The memory region returned will have at least PcdSystemMemoryUefiRegionSize bytes
-   and will be aligned to 1 MiB.
+  Return TRUE if [Base, Base + Size) is covered entirely by usable RAM.
 
-   The caller must initialize HobMemBase to zero.
-
-   @param MemoryMapEntry         Memory map entry info got from bootloader.
-   @param Params                 Pointer to HobMemBase
-
-  @retval EFI_SUCCESS            Continue walking the memory map
-  @retval EFI_ALREADY_STARTED    HobMemBase is not zero
-
+  @param Base  Start of the firmware workspace.
+  @param Size  Size of the firmware workspace.
 **/
-EFI_STATUS
-FindFreeMemForHobCallback (
-  IN MEMORY_MAP_ENTRY  *MemoryMapEntry,
-  IN VOID              *Params
+STATIC
+BOOLEAN
+FirmwareWorkspaceIsUsableRam (
+  IN UINT64  Base,
+  IN UINT64  Size
   )
 {
-  EFI_STATUS        Status;
-  MEMORY_MAP_ENTRY  MemoryMapEntrySplit;
-  UINTN             *HobMemBase = (UINTN *)Params;
+  UINT64  Cursor;
+  UINT64  End;
+  UINTN    Index;
+  BOOLEAN  Progress;
 
-  //
-  // Found new base, nothing to do
-  //
-  if (*HobMemBase != 0) {
-    return EFI_ALREADY_STARTED;
+  if ((Size == 0) || (Base > (MAX_UINT64 - Size))) {
+    return FALSE;
   }
 
-  //
-  // Skip memory types not RAM
-  //
-  if (MemoryMapEntry->Type != E820_RAM) {
-    return EFI_SUCCESS;
+  if ((sizeof (UINTN) == 4) && ((Base + Size) > 0x100000000ULL)) {
+    return FALSE;
   }
 
-  //
-  // Align on 1 MiB
-  //
-  if (ALIGN_VALUE (MemoryMapEntry->Base, SIZE_1MB) > MemoryMapEntry->Base) {
-    //
-    // Skip too small
-    //
-    if (ALIGN_VALUE (MemoryMapEntry->Base, SIZE_1MB) >= (MemoryMapEntry->Base + MemoryMapEntry->Size)) {
-      return EFI_SUCCESS;
-    }
+  Cursor = Base;
+  End    = Base + Size;
+  while (Cursor < End) {
+    Progress = FALSE;
+    for (Index = 0; Index < mMemoryRangeCount; Index++) {
+      if (mMemoryRanges[Index].Type != E820_RAM) {
+        continue;
+      }
 
-    MemoryMapEntry->Size -= ALIGN_VALUE (MemoryMapEntry->Base, SIZE_1MB) - MemoryMapEntry->Base;
-    MemoryMapEntry->Base  = ALIGN_VALUE (MemoryMapEntry->Base, SIZE_1MB);
-  }
+      if ((mMemoryRanges[Index].Size == 0) ||
+          (mMemoryRanges[Index].Base > (MAX_UINT64 - mMemoryRanges[Index].Size)))
+      {
+        continue;
+      }
 
-  //
-  // Skip resources above 4GiB on x86_32
-  //
-  if ((sizeof (UINTN) == 4) && (MemoryMapEntry->Base >= 0x100000000ULL)) {
-    return EFI_SUCCESS;
-  }
-
-  if ((sizeof (UINTN) == 4) && ((MemoryMapEntry->Base + MemoryMapEntry->Size) > 0x100000000ULL)) {
-    MemoryMapEntry->Size = 0x100000000ULL - MemoryMapEntry->Base;
-  }
-
-  //
-  // Skip too small
-  //
-  if (MemoryMapEntry->Size < FixedPcdGet32 (PcdSystemMemoryUefiRegionSize)) {
-    return EFI_SUCCESS;
-  }
-
-  //
-  // Overlaps UefiPayload, split into smaller chunks
-  //
-  if ((MemoryMapEntry->Base <= PcdGet32 (PcdPayloadFdMemBase)) &&
-      ((MemoryMapEntry->Base + MemoryMapEntry->Size) >= PcdGet32 (PcdPayloadFdMemBase)))
-  {
-    MemoryMapEntrySplit.Type = E820_RAM;
-    MemoryMapEntrySplit.Base = MemoryMapEntry->Base;
-    MemoryMapEntrySplit.Size = PcdGet32 (PcdPayloadFdMemBase) - MemoryMapEntrySplit.Base;
-    Status                   = FindFreeMemForHobCallback (&MemoryMapEntrySplit, Params);
-    if (EFI_ERROR (Status)) {
-      return Status;
-    }
-
-    if ((MemoryMapEntry->Base + MemoryMapEntry->Size) > (PcdGet32 (PcdPayloadFdMemBase) + PcdGet32 (PcdPayloadFdMemSize))) {
-      MemoryMapEntrySplit.Base = PcdGet32 (PcdPayloadFdMemBase) + PcdGet32 (PcdPayloadFdMemSize);
-      MemoryMapEntrySplit.Size = (MemoryMapEntry->Base + MemoryMapEntry->Size) - MemoryMapEntrySplit.Base;
-      Status                   = FindFreeMemForHobCallback (&MemoryMapEntrySplit, Params);
-      if (EFI_ERROR (Status)) {
-        return Status;
+      if ((Cursor >= mMemoryRanges[Index].Base) &&
+          (Cursor < (mMemoryRanges[Index].Base + mMemoryRanges[Index].Size)))
+      {
+        Cursor   = mMemoryRanges[Index].Base + mMemoryRanges[Index].Size;
+        Progress = TRUE;
+        break;
       }
     }
 
-    return EFI_SUCCESS;
+    if (!Progress) {
+      return FALSE;
+    }
   }
 
-  *HobMemBase = MemoryMapEntry->Base;
+  return TRUE;
+}
 
-  return EFI_ALREADY_STARTED;
+/**
+  Choose a 64 MiB firmware workspace in usable RAM.
+
+  Prefer the 1 MiB-aligned address immediately after the payload FV so
+  maps with contiguous RAM keep the same S4 footprint. If that range is
+  split by reserved DRAM, use the lowest later 1 MiB-aligned usable RAM
+  window of the same size.
+
+  @param HobMemBase  On success, start of the firmware workspace.
+  @param HobMemTop   On success, end of the firmware workspace.
+
+  @retval TRUE   A usable workspace was found.
+  @retval FALSE  No usable RAM window is large enough.
+**/
+STATIC
+BOOLEAN
+FindFirmwareWorkspace (
+  OUT UINTN  *HobMemBase,
+  OUT UINTN  *HobMemTop
+  )
+{
+  UINT64   Preferred;
+  UINT64   Size;
+  UINT64   Candidate;
+  UINT64   Best;
+  UINT64   RangeBase;
+  UINT64   RangeEnd;
+  UINTN    Index;
+  BOOLEAN  Found;
+
+  Size      = FixedPcdGet32 (PcdSystemMemoryUefiRegionSize);
+  Preferred = ALIGN_VALUE (
+                (UINT64)PcdGet32 (PcdPayloadFdMemBase) + PcdGet32 (PcdPayloadFdMemSize),
+                SIZE_1MB
+                );
+
+  if (FirmwareWorkspaceIsUsableRam (Preferred, Size)) {
+    *HobMemBase = (UINTN)Preferred;
+    *HobMemTop  = (UINTN)(Preferred + Size);
+    return TRUE;
+  }
+
+  Found = FALSE;
+  Best  = 0;
+  for (Index = 0; Index < mMemoryRangeCount; Index++) {
+    if (mMemoryRanges[Index].Type != E820_RAM) {
+      continue;
+    }
+
+    if ((mMemoryRanges[Index].Size == 0) ||
+        (mMemoryRanges[Index].Base > (MAX_UINT64 - mMemoryRanges[Index].Size)))
+    {
+      continue;
+    }
+
+    RangeBase = mMemoryRanges[Index].Base;
+    RangeEnd  = RangeBase + mMemoryRanges[Index].Size;
+    Candidate = RangeBase;
+    if (Candidate < Preferred) {
+      Candidate = Preferred;
+    }
+
+    Candidate = ALIGN_VALUE (Candidate, SIZE_1MB);
+    if ((Candidate < RangeBase) || (Candidate > (MAX_UINT64 - Size))) {
+      continue;
+    }
+
+    if ((Candidate + Size) > RangeEnd) {
+      continue;
+    }
+
+    if (!FirmwareWorkspaceIsUsableRam (Candidate, Size)) {
+      continue;
+    }
+
+    if (!Found || (Candidate < Best)) {
+      Best  = Candidate;
+      Found = TRUE;
+    }
+  }
+
+  if (!Found) {
+    return FALSE;
+  }
+
+  *HobMemBase = (UINTN)Best;
+  *HobMemTop  = (UINTN)(Best + Size);
+  return TRUE;
+}
+
+/**
+  Bring up payload serial output from the coreboot UART record.
+
+  Serial PCDs are programmed before library constructors so DEBUG works
+  even when the HOB list does not exist yet. After HOBs are available the
+  serial GUID HOB is published for DXE.
+**/
+STATIC
+VOID
+InitPayloadSerial (
+  VOID
+  )
+{
+  EFI_STATUS                          Status;
+  SERIAL_PORT_INFO                    SerialPortInfo;
+  UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO  *UniversalSerialPort;
+
+  Status = ParseSerialInfo (&SerialPortInfo);
+  if (!EFI_ERROR (Status)) {
+    if (GetHobList () != NULL) {
+      if (GetFirstGuidHob (&gUniversalPayloadSerialPortInfoGuid) == NULL) {
+        UniversalSerialPort = BuildGuidHob (&gUniversalPayloadSerialPortInfoGuid, sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO));
+        ASSERT (UniversalSerialPort != NULL);
+        UniversalSerialPort->Header.Revision = UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO_REVISION;
+        UniversalSerialPort->Header.Length   = sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO);
+        UniversalSerialPort->UseMmio         = (SerialPortInfo.Type == 1) ? FALSE : TRUE;
+        UniversalSerialPort->RegisterBase    = SerialPortInfo.BaseAddr;
+        UniversalSerialPort->BaudRate        = SerialPortInfo.Baud;
+        UniversalSerialPort->RegisterStride  = (UINT8)SerialPortInfo.RegWidth;
+      }
+    }
+
+    Status = PcdSetBoolS (PcdSerialUseMmio, (BOOLEAN)(SerialPortInfo.Type != 1));
+    ASSERT_EFI_ERROR (Status);
+    Status = PcdSet64S (PcdSerialRegisterBase, SerialPortInfo.BaseAddr);
+    ASSERT_EFI_ERROR (Status);
+    Status = PcdSet32S (PcdSerialBaudRate, SerialPortInfo.Baud);
+    ASSERT_EFI_ERROR (Status);
+    Status = PcdSet32S (PcdSerialRegisterStride, SerialPortInfo.RegWidth);
+    ASSERT_EFI_ERROR (Status);
+    if (SerialPortInfo.InputHertz > 0) {
+      Status = PcdSet32S (PcdSerialClockRate, SerialPortInfo.InputHertz);
+      ASSERT_EFI_ERROR (Status);
+    }
+  }
+
+  if (!mPayloadSerialReady) {
+    ProcessLibraryConstructorList ();
+    mPayloadSerialReady = TRUE;
+  }
 }
 
 /**
@@ -732,58 +830,6 @@ BuildGenericHob (
 }
 
 /**
-  Bring up payload serial output from the coreboot UART record.
-
-  Serial PCDs are programmed before library constructors so DEBUG works
-  even when the HOB list does not exist yet. After HOBs are available the
-  serial GUID HOB is published for DXE.
-**/
-STATIC
-VOID
-InitPayloadSerial (
-  VOID
-  )
-{
-  EFI_STATUS                          Status;
-  SERIAL_PORT_INFO                    SerialPortInfo;
-  UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO  *UniversalSerialPort;
-
-  Status = ParseSerialInfo (&SerialPortInfo);
-  if (!EFI_ERROR (Status)) {
-    if (GetHobList () != NULL) {
-      if (GetFirstGuidHob (&gUniversalPayloadSerialPortInfoGuid) == NULL) {
-        UniversalSerialPort = BuildGuidHob (&gUniversalPayloadSerialPortInfoGuid, sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO));
-        ASSERT (UniversalSerialPort != NULL);
-        UniversalSerialPort->Header.Revision = UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO_REVISION;
-        UniversalSerialPort->Header.Length   = sizeof (UNIVERSAL_PAYLOAD_SERIAL_PORT_INFO);
-        UniversalSerialPort->UseMmio         = (SerialPortInfo.Type == 1) ? FALSE : TRUE;
-        UniversalSerialPort->RegisterBase    = SerialPortInfo.BaseAddr;
-        UniversalSerialPort->BaudRate        = SerialPortInfo.Baud;
-        UniversalSerialPort->RegisterStride  = (UINT8)SerialPortInfo.RegWidth;
-      }
-    }
-
-    Status = PcdSetBoolS (PcdSerialUseMmio, (BOOLEAN)(SerialPortInfo.Type != 1));
-    ASSERT_EFI_ERROR (Status);
-    Status = PcdSet64S (PcdSerialRegisterBase, SerialPortInfo.BaseAddr);
-    ASSERT_EFI_ERROR (Status);
-    Status = PcdSet32S (PcdSerialBaudRate, SerialPortInfo.Baud);
-    ASSERT_EFI_ERROR (Status);
-    Status = PcdSet32S (PcdSerialRegisterStride, SerialPortInfo.RegWidth);
-    ASSERT_EFI_ERROR (Status);
-    if (SerialPortInfo.InputHertz > 0) {
-      Status = PcdSet32S (PcdSerialClockRate, SerialPortInfo.InputHertz);
-      ASSERT_EFI_ERROR (Status);
-    }
-  }
-
-  if (!mPayloadSerialReady) {
-    ProcessLibraryConstructorList ();
-    mPayloadSerialReady = TRUE;
-  }
-}
-
-/**
   Entry point to the C language phase of UEFI payload.
 
   @param[in]   BootloaderParameter    The starting address of bootloader parameter block.
@@ -796,13 +842,14 @@ _ModuleEntryPoint (
   IN UINTN  BootloaderParameter
   )
 {
-  EFI_STATUS                  Status;
-  PHYSICAL_ADDRESS            DxeCoreEntryPoint;
-  UINTN                       MemBase;
-  UINTN                       HobMemBase;
-  UINTN                       HobMemTop;
-  EFI_PEI_HOB_POINTERS        Hob;
-  EFI_HOB_HANDOFF_INFO_TABLE  *HobInfo;
+  EFI_STATUS                          Status;
+  PHYSICAL_ADDRESS                    DxeCoreEntryPoint;
+  UINTN                               MemBase;
+  UINTN                               HobMemBase;
+  UINTN                               HobMemTop;
+  EFI_PEI_HOB_POINTERS                Hob;
+  EFI_HOB_HANDOFF_INFO_TABLE          *HobInfo;
+  UINTN                               PreferredHobMemBase;
 
   Status = PcdSet64S (PcdBootloaderParameter, BootloaderParameter);
   ASSERT_EFI_ERROR (Status);
@@ -813,25 +860,40 @@ _ModuleEntryPoint (
   InitializeFloatingPointUnits ();
 
   //
-  // Bring UART up so failures before HOB setup are visible.
+  // Bring UART up before the workspace check so a failed placement is visible.
   //
   InitPayloadSerial ();
 
   // HOB region is used for HOB and memory allocation for this module
-  MemBase    = PcdGet32 (PcdPayloadFdMemBase);
-  HobMemBase = 0;
+  MemBase             = PcdGet32 (PcdPayloadFdMemBase);
+  PreferredHobMemBase = (UINTN)ALIGN_VALUE ((UINT64)MemBase + PcdGet32 (PcdPayloadFdMemSize), SIZE_1MB);
 
-  //
-  // Find a good place for HOB and memory allocation
-  //
-  ParseMemoryInfo (FindFreeMemForHobCallback, &HobMemBase);
-
-  ASSERT (HobMemBase != 0);
-  if (HobMemBase == 0) {
-    HobMemBase = ALIGN_VALUE (MemBase + PcdGet32 (PcdPayloadFdMemSize), SIZE_1MB);
+  Status = CollectAndClassifyMemoryMap ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Failed to parse the bootloader memory map, Status = %r\n", Status));
+    CpuDeadLoop ();
+    return Status;
   }
 
-  HobMemTop = HobMemBase + FixedPcdGet32 (PcdSystemMemoryUefiRegionSize);
+  if (!FindFirmwareWorkspace (&HobMemBase, &HobMemTop)) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "Firmware workspace of 0x%x bytes was not found in usable RAM\n",
+      FixedPcdGet32 (PcdSystemMemoryUefiRegionSize)
+      ));
+    CpuDeadLoop ();
+    return EFI_NOT_FOUND;
+  }
+
+  if (HobMemBase != PreferredHobMemBase) {
+    DEBUG ((
+      DEBUG_INFO,
+      "Firmware workspace moved from 0x%llx to 0x%llx-0x%llx\n",
+      (UINT64)PreferredHobMemBase,
+      (UINT64)HobMemBase,
+      (UINT64)HobMemTop
+      ));
+  }
 
   HobInfo = HobConstructor ((VOID *)MemBase, (VOID *)HobMemTop, (VOID *)HobMemBase, (VOID *)HobMemTop);
 
