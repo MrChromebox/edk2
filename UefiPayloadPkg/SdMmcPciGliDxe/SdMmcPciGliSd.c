@@ -97,6 +97,8 @@ SdStartup (
   UINT32      i;
   UINT32      Timeout;
   UINT32      IntStatus;
+  UINT32      RxInv;
+  UINT32      RxInvPasses;
 
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: SdStartup begin\n"));
 
@@ -572,7 +574,7 @@ SdStartup (
                           ModeName, TargetClock / 1000000));
 
                   // Perform tuning for SDR104 mode (required by SD specification)
-                  // For GL9750, follow Linux driver's two-pass RX inversion approach
+                  // GL9750 follows Linux: try RX_INV off, then on.
                   if (UhsMode == SDHCI_CTRL_UHS_SDR104) {
                     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Performing SDR104 tuning...\n"));
 
@@ -583,53 +585,70 @@ SdStartup (
                       Gl9750SetupTuning (Device);
                     }
 
-                    // Standard SDHCI tuning (works for both GL9750 and GL9755)
-                    HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
-                    HostControl2 |= SDHCI_CTRL_EXEC_TUNING;
-                    SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
-
-                    // Send tuning commands (CMD19) - up to 40 iterations
-                    // Note: Linux uses PIO mode for tuning, not ADMA
-                    for (i = 0; i < 40; i++) {
-                      // Clear interrupts
-                      SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
-
-                      // Set block size (64 bytes for 4-bit SD bus)
-                      SdhciWritew (Device, SDHCI_BLOCK_SIZE, SDHCI_MAKE_BLKSZ(7, 64));
-
-                      // Set transfer mode (read, NO DMA - tuning uses PIO)
-                      SdhciWritew (Device, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
-
-                      // Set argument (0 for CMD19)
-                      SdhciWritel (Device, SDHCI_ARGUMENT, 0);
-
-                      // Send CMD19
-                      SdhciWritew (Device, SDHCI_COMMAND,
-                        SDHCI_MAKE_CMD(19, (SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC |
-                                           SDHCI_CMD_INDEX | SDHCI_CMD_DATA)));
-
-                      // Wait for command/data completion
-                      Timeout = 50000;  // 50ms per tuning command
-                      while (Timeout > 0) {
-                        IntStatus = SdhciReadl (Device, SDHCI_INT_STATUS);
-                        if (IntStatus & (SDHCI_INT_ERROR | SDHCI_INT_DATA_AVAIL | SDHCI_INT_DATA_END)) {
-                          // Clear the interrupt
-                          SdhciWritel (Device, SDHCI_INT_STATUS, IntStatus);
-                          break;
-                        }
-                        gBS->Stall (10);
-                        Timeout -= 10;
+                    RxInvPasses = Device->IsGL9750 ? 2 : 1;
+                    for (RxInv = 0; (RxInv < RxInvPasses) && !TuningSuccess; RxInv++) {
+                      if (Device->IsGL9750) {
+                        Gl9750SetRxInv (Device, (BOOLEAN)(RxInv != 0));
+                        DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9750 SDR104 tuning pass %d (RX_INV=%d)\n",
+                                RxInv + 1, RxInv));
                       }
 
-                      // Check if tuning is complete (hardware clears EXEC_TUNING when done)
-                      HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
-                      if (!(HostControl2 & SDHCI_CTRL_EXEC_TUNING)) {
-                        // Tuning finished
-                        if (HostControl2 & SDHCI_CTRL_TUNED_CLK) {
-                          DEBUG ((DEBUG_INFO, "SdMmcPciGli: SDR104 tuning succeeded after %d iterations\n", i + 1));
-                          TuningSuccess = TRUE;
+                      // Standard SDHCI tuning (works for both GL9750 and GL9755)
+                      HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+                      HostControl2 &= ~(SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+                      HostControl2 |= SDHCI_CTRL_EXEC_TUNING;
+                      SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+                      // Send tuning commands (CMD19) - up to 40 iterations
+                      // Note: Linux uses PIO mode for tuning, not ADMA
+                      for (i = 0; i < 40; i++) {
+                        // Clear interrupts
+                        SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+
+                        // Set block size (64 bytes for 4-bit SD bus)
+                        SdhciWritew (Device, SDHCI_BLOCK_SIZE, SDHCI_MAKE_BLKSZ(7, 64));
+
+                        // Set transfer mode (read, NO DMA - tuning uses PIO)
+                        SdhciWritew (Device, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
+
+                        // Set argument (0 for CMD19)
+                        SdhciWritel (Device, SDHCI_ARGUMENT, 0);
+
+                        // Send CMD19
+                        SdhciWritew (Device, SDHCI_COMMAND,
+                          SDHCI_MAKE_CMD(19, (SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC |
+                                             SDHCI_CMD_INDEX | SDHCI_CMD_DATA)));
+
+                        // Wait for command/data completion
+                        Timeout = 50000;  // 50ms per tuning command
+                        while (Timeout > 0) {
+                          IntStatus = SdhciReadl (Device, SDHCI_INT_STATUS);
+                          if (IntStatus & (SDHCI_INT_ERROR | SDHCI_INT_DATA_AVAIL | SDHCI_INT_DATA_END)) {
+                            // Clear the interrupt
+                            SdhciWritel (Device, SDHCI_INT_STATUS, IntStatus);
+                            break;
+                          }
+                          gBS->Stall (10);
+                          Timeout -= 10;
                         }
-                        break;
+
+                        // Check if tuning is complete (hardware clears EXEC_TUNING when done)
+                        HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+                        if (!(HostControl2 & SDHCI_CTRL_EXEC_TUNING)) {
+                          // Tuning finished
+                          if (HostControl2 & SDHCI_CTRL_TUNED_CLK) {
+                            DEBUG ((DEBUG_INFO, "SdMmcPciGli: SDR104 tuning succeeded after %d iterations\n", i + 1));
+                            TuningSuccess = TRUE;
+                          }
+                          break;
+                        }
+                      }
+
+                      if (!TuningSuccess) {
+                        HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+                        HostControl2 &= ~(SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+                        SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+                        SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
                       }
                     }
 

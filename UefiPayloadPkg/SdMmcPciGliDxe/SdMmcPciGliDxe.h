@@ -609,6 +609,12 @@ Gl9750SetupTuning (
   );
 
 VOID
+Gl9750SetRxInv (
+  IN SD_MMC_CB_DEVICE  *Device,
+  IN BOOLEAN           Enable
+  );
+
+VOID
 Gl9755DisableSscPll (
   IN SD_MMC_CB_DEVICE  *Device
   );

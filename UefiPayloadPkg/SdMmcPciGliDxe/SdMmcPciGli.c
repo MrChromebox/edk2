@@ -571,6 +571,33 @@ Gl9750SetupTuning (
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9750 tuning parameters configured\n"));
 }
 
+/**
+  Set GL9750 RX clock inversion for SDR104 tuning.
+
+  Linux gli_set_9750_rx_inv() tries RX_INV off, then on, and keeps the
+  first pass that produces a tuned sampling clock.
+
+  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Enable  TRUE to invert the RX clock.
+**/
+VOID
+Gl9750SetRxInv (
+  IN SD_MMC_CB_DEVICE  *Device,
+  IN BOOLEAN           Enable
+  )
+{
+  UINT32  MiscValue;
+
+  GliVendorConfigLockUnlock (Device, FALSE);
+  MiscValue  = SdhciReadl (Device, GL9750_MISC);
+  MiscValue &= ~GL9750_MISC_RX_INV;
+  if (Enable) {
+    MiscValue |= GL9750_MISC_RX_INV;
+  }
+
+  SdhciWritel (Device, GL9750_MISC, MiscValue);
+  GliVendorConfigLockUnlock (Device, TRUE);
+}
 
 /**
   Check if GL9755 SSC (Spread Spectrum Clocking) is enabled.
