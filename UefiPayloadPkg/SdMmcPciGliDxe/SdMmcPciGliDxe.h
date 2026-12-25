@@ -390,6 +390,8 @@ typedef struct {
   EFI_HANDLE                  ControllerHandle;
   EFI_HANDLE                  ChildHandle;
   EFI_PCI_IO_PROTOCOL         *PciIo;
+  UINT64                      OriginalPciAttributes;
+  BOOLEAN                     PciAttributesSaved;
   EFI_DEVICE_PATH_PROTOCOL    *DevicePath;
   EFI_BLOCK_IO_PROTOCOL       BlockIo;
   EFI_BLOCK_IO_MEDIA          BlockIoMedia;

@@ -377,13 +377,14 @@ SdMmcPciGliDriverBindingStart (
                     PciIo,
                     EfiPciIoAttributeOperationGet,
                     0,
-                    &Supports
+                    &Device->OriginalPciAttributes
                     );
   if (EFI_ERROR (Status)) {
     goto Error;
   }
 
-  Supports &= (UINT64)EFI_PCI_DEVICE_ENABLE;
+  Device->PciAttributesSaved = TRUE;
+  Supports                   = Device->OriginalPciAttributes & (UINT64)EFI_PCI_DEVICE_ENABLE;
   Status = PciIo->Attributes (
                     PciIo,
                     EfiPciIoAttributeOperationEnable,
@@ -610,14 +611,29 @@ SdMmcPciGliDriverBindingStart (
                   );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to open PciIo BY_CHILD: %r\n", Status));
-    gBS->UninstallMultipleProtocolInterfaces (
-           Device->ChildHandle,
-           &gEfiBlockIoProtocolGuid,
-           &Device->BlockIo,
-           &gEfiDiskInfoProtocolGuid,
-           &Device->DiskInfo,
-           NULL
-           );
+    if (NewDevicePath != NULL) {
+      gBS->UninstallMultipleProtocolInterfaces (
+             Device->ChildHandle,
+             &gEfiDevicePathProtocolGuid,
+             NewDevicePath,
+             &gEfiBlockIoProtocolGuid,
+             &Device->BlockIo,
+             &gEfiDiskInfoProtocolGuid,
+             &Device->DiskInfo,
+             NULL
+             );
+      FreePool (NewDevicePath);
+    } else {
+      gBS->UninstallMultipleProtocolInterfaces (
+             Device->ChildHandle,
+             &gEfiBlockIoProtocolGuid,
+             &Device->BlockIo,
+             &gEfiDiskInfoProtocolGuid,
+             &Device->DiskInfo,
+             NULL
+             );
+    }
+
     goto Error;
   }
 
@@ -659,6 +675,15 @@ SdMmcPciGliDriverBindingStart (
 Error:
   if (Device != NULL) {
     SdhciFreeDmaResources (Device);
+    if (Device->PciAttributesSaved && (Device->PciIo != NULL)) {
+      Device->PciIo->Attributes (
+                       Device->PciIo,
+                       EfiPciIoAttributeOperationSet,
+                       Device->OriginalPciAttributes,
+                       NULL
+                       );
+    }
+
     FreePool (Device);
   }
 
@@ -698,6 +723,8 @@ SdMmcPciGliDriverBindingStop (
   EFI_BLOCK_IO_PROTOCOL     *BlockIo;
   SD_MMC_CB_DEVICE          *Device;
   EFI_DEVICE_PATH_PROTOCOL  *DevicePath;
+
+  DevicePath = NULL;
 
   if (NumberOfChildren == 0) {
     //
@@ -790,6 +817,15 @@ SdMmcPciGliDriverBindingStop (
   SdhciFreeDmaResources (Device);
   if (Device->Adma64Descs != NULL) {
     FreePool (Device->Adma64Descs);
+  }
+
+  if (Device->PciAttributesSaved && (Device->PciIo != NULL)) {
+    Device->PciIo->Attributes (
+                     Device->PciIo,
+                     EfiPciIoAttributeOperationSet,
+                     Device->OriginalPciAttributes,
+                     NULL
+                     );
   }
 
   //
