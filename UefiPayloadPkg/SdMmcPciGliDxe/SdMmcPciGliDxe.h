@@ -287,6 +287,7 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 #define MMC_CMD_SET_BLOCKLEN        16
 #define MMC_CMD_READ_SINGLE_BLOCK   17
 #define MMC_CMD_READ_MULTIPLE_BLOCK 18
+#define MMC_CMD_SEND_TUNING_BLOCK   21
 #define MMC_CMD_WRITE_SINGLE_BLOCK  24
 #define MMC_CMD_WRITE_MULTIPLE_BLOCK 25
 
@@ -536,6 +537,13 @@ EFI_STATUS
 SdhciCompleteAdma (
   IN SD_MMC_CB_DEVICE  *Device,
   IN UINT32            TimeoutMs
+  );
+
+EFI_STATUS
+SdhciExecuteTuning (
+  IN SD_MMC_CB_DEVICE  *Device,
+  IN UINT32            Cmd,
+  IN UINT32            BlockSize
   );
 
 // From SdMmcPciGliMmc.c

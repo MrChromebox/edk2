@@ -789,6 +789,103 @@ SdhciCompleteAdma (
   return EFI_SUCCESS;
 }
 
+/**
+  Execute the SDHCI tuning procedure.
+
+  The host consumes the tuning block internally. CMD19 uses 64 bytes;
+  CMD21 on an 8-bit eMMC bus uses 128 bytes.
+
+  @param[in] Device     Device context
+  @param[in] Cmd        Tuning command (19 for SD, 21 for eMMC)
+  @param[in] BlockSize  Tuning block size in bytes
+
+  @retval EFI_SUCCESS  Sampling clock tuned
+  @retval Others       Tuning failed
+**/
+EFI_STATUS
+SdhciExecuteTuning (
+  IN SD_MMC_CB_DEVICE  *Device,
+  IN UINT32            Cmd,
+  IN UINT32            BlockSize
+  )
+{
+  UINT32  Timeout;
+  UINT32  IntStatus;
+  UINT32  PresentState;
+  UINT16  HostControl2;
+  UINT32  i;
+
+  IntStatus = 0;
+
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 |= SDHCI_CTRL_EXEC_TUNING;
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+  for (i = 0; i < 40; i++) {
+    Timeout = 100000;
+    while (Timeout > 0) {
+      PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+      if ((PresentState & (SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT)) == 0) {
+        break;
+      }
+
+      gBS->Stall (10);
+      Timeout -= 10;
+    }
+
+    if (Timeout == 0) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Tuning CMD%d line not ready\n", Cmd));
+      break;
+    }
+
+    SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+    SdhciWritew (Device, SDHCI_BLOCK_SIZE, SDHCI_MAKE_BLKSZ (7, BlockSize));
+    SdhciWritew (Device, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
+    SdhciWritel (Device, SDHCI_ARGUMENT, 0);
+    SdhciWritew (
+      Device,
+      SDHCI_COMMAND,
+      SDHCI_MAKE_CMD (
+        Cmd,
+        (SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA)
+        )
+      );
+
+    Timeout = 50000;
+    while (Timeout > 0) {
+      IntStatus = SdhciReadl (Device, SDHCI_INT_STATUS);
+      if (IntStatus & (SDHCI_INT_ERROR | SDHCI_INT_DATA_AVAIL | SDHCI_INT_DATA_END)) {
+        SdhciWritel (Device, SDHCI_INT_STATUS, IntStatus);
+        break;
+      }
+
+      gBS->Stall (10);
+      Timeout -= 10;
+    }
+
+    if ((Timeout == 0) || (IntStatus & SDHCI_INT_ERROR)) {
+      SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+    }
+
+    HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+    if ((HostControl2 & SDHCI_CTRL_EXEC_TUNING) == 0) {
+      if (HostControl2 & SDHCI_CTRL_TUNED_CLK) {
+        DEBUG ((DEBUG_INFO, "SdMmcPciGli: Tuning succeeded after %d iterations\n", i + 1));
+        return EFI_SUCCESS;
+      }
+
+      break;
+    }
+  }
+
+  DEBUG ((DEBUG_WARN, "SdMmcPciGli: Tuning failed\n"));
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 &= ~(SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+  SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+  return EFI_DEVICE_ERROR;
+}
+
 EFI_STATUS
 SdhciInit (
   IN SD_MMC_CB_DEVICE  *Device

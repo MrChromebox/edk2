@@ -251,6 +251,15 @@ MmcStartup (
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switched to HS200 @ 200 MHz, 8-bit, 1.8V!\n"));
 
     //
+    // HS200 requires tuning at 200 MHz. HS400 reuses this HS200 sample point.
+    //
+    Status = SdhciExecuteTuning (Device, MMC_CMD_SEND_TUNING_BLOCK, 128);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "SdMmcPciGli: HS200 tuning failed: %r\n", Status));
+      goto FallbackToHS;
+    }
+
+    //
     // If card supports HS400, switch from HS200 to HS400 (or HS400-ES) for DDR performance
     // HS400 tuning sequence: HS200 → HS → HS400 (or HS400-ES if strobe supported)
     //
@@ -361,6 +370,11 @@ FallbackToHS:
     // Fallback to HS mode (52 MHz)
     //
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switching to HS mode (52 MHz)...\n"));
+
+    SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
+    HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+    HostControl2 &= ~(SDHCI_CTRL_UHS_MASK | SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+    SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
 
     SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
                 (EXT_CSD_HS_TIMING << 16) |
