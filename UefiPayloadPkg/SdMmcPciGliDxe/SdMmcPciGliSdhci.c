@@ -407,12 +407,8 @@ SdhciSendCommand (
 
     if (IntStatus & SDHCI_INT_RESPONSE) {
       //
-      // Command complete!
-      //
-      SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
-
-      //
-      // Read response if needed
+      // Read response if needed. Data commands leave RESPONSE set so
+      // SdhciCompleteAdma can wait for DATA_END with the long timeout.
       //
       if (Response != NULL && (ResponseType & MMC_RSP_PRESENT)) {
         if (ResponseType & MMC_RSP_136) {
@@ -438,6 +434,7 @@ SdhciSendCommand (
       // If no data transfer, we're done
       //
       if (DataBuffer == NULL) {
+        SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
         return EFI_SUCCESS;
       }
 
