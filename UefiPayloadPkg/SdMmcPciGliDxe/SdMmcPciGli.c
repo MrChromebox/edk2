@@ -495,53 +495,53 @@ Gl9750SetupTuning (
   GliVendorConfigLockUnlock (Device, FALSE);
 
   // Read current values
-  DrivingValue = SdhciReadl (Device, 0x860);  // SDHCI_GLI_9750_DRIVING
-  SwCtrlValue = SdhciReadl (Device, 0x874);  // SDHCI_GLI_9750_SW_CTRL
-  MiscValue = SdhciReadl (Device, GL9750_MISC);
-  ParameterValue = SdhciReadl (Device, 0x544);  // SDHCI_GLI_9750_TUNING_PARAMETERS
-  ControlValue = SdhciReadl (Device, 0x540);  // SDHCI_GLI_9750_TUNING_CONTROL
+  DrivingValue   = SdhciReadl (Device, GL9750_DRIVING);
+  SwCtrlValue    = SdhciReadl (Device, GL9750_SW_CTRL);
+  MiscValue      = SdhciReadl (Device, GL9750_MISC);
+  ParameterValue = SdhciReadl (Device, GL9750_TUNING_PARAMETERS);
+  ControlValue   = SdhciReadl (Device, GL9750_TUNING_CONTROL);
 
   // Configure driving values
-  DrivingValue &= ~0x0FFF;  // Clear DRIVING_1
-  DrivingValue &= ~0x0C000000;  // Clear DRIVING_2
-  DrivingValue |= 0xFFF;  // DRIVING_1 = 0xFFF
-  DrivingValue |= 0x0C000000;  // DRIVING_2 = 0x3
-  DrivingValue &= ~0x1A000000;  // Clear SEL_1, SEL_2, ALL_RST
-  DrivingValue |= 0x80000000;  // Set SEL_2
-  SdhciWritel (Device, 0x860, DrivingValue);
+  DrivingValue &= ~GL9750_DRIVING_1;
+  DrivingValue &= ~GL9750_DRIVING_2;
+  DrivingValue |= GL9750_DRIVING_1_VALUE;
+  DrivingValue |= (GL9750_DRIVING_2_VALUE << GL9750_DRIVING_2_SHIFT);
+  DrivingValue &= ~(GL9750_SEL_1 | GL9750_SEL_2 | GL9750_ALL_RST);
+  DrivingValue |= GL9750_SEL_2;
+  SdhciWritel (Device, GL9750_DRIVING, DrivingValue);
 
   // Configure switch control
-  SwCtrlValue &= ~0xC0;  // Clear SW_CTRL_4
-  SwCtrlValue |= 0xC0;  // SW_CTRL_4 = 0x3
-  SdhciWritel (Device, 0x874, SwCtrlValue);
+  SwCtrlValue &= ~GL9750_SW_CTRL_4;
+  SwCtrlValue |= (GL9750_SW_CTRL_4_VALUE << GL9750_SW_CTRL_4_SHIFT);
+  SdhciWritel (Device, GL9750_SW_CTRL, SwCtrlValue);
 
   // Configure PLL tuning parameters
   PllValue = SdhciReadl (Device, GL9750_PLL);
-  PllValue &= ~0x00800000;  // Clear TX2_INV
-  PllValue &= ~0x00700000;  // Clear TX2_DLY
-  PllValue |= 0x00800000;  // TX2_INV = 1
+  PllValue &= ~GL9750_PLL_TX2_INV;
+  PllValue &= ~GL9750_PLL_TX2_DLY;
+  PllValue |= GL9750_PLL_TX2_INV;
   // TX2_DLY = 0 (already cleared)
   SdhciWritel (Device, GL9750_PLL, PllValue);
 
   // Configure MISC tuning parameters
-  MiscValue &= ~0x04;  // Clear TX1_INV
-  MiscValue &= ~0x08;  // Clear RX_INV
-  MiscValue &= ~0x70;  // Clear TX1_DLY
+  MiscValue &= ~GL9750_MISC_TX1_INV;
+  MiscValue &= ~GL9750_MISC_RX_INV;
+  MiscValue &= ~GL9750_MISC_TX1_DLY;
   // TX1_INV = 0 (already cleared)
   // RX_INV = 0 (already cleared)
-  MiscValue |= 0x50;  // TX1_DLY = 0x5
+  MiscValue |= (GL9750_MISC_TX1_DLY_VALUE << GL9750_MISC_TX1_DLY_SHIFT);
   SdhciWritel (Device, GL9750_MISC, MiscValue);
 
   // Configure tuning parameters
-  ParameterValue &= ~0x07;  // Clear RX_DLY
-  ParameterValue |= 0x01;  // RX_DLY = 0x1
-  SdhciWritel (Device, 0x544, ParameterValue);
+  ParameterValue &= ~GL9750_TUNING_PARAMETERS_RX_DLY;
+  ParameterValue |= GL9750_TUNING_PARAMETERS_RX_DLY_VALUE;
+  SdhciWritel (Device, GL9750_TUNING_PARAMETERS, ParameterValue);
 
-  // Configure tuning control
-  ControlValue &= ~0x10;  // Clear GLITCH_1
-  ControlValue &= ~0x180000;  // Clear GLITCH_2
-  ControlValue |= 0x10;  // GLITCH_1 = 1
-  ControlValue |= 0x100000;  // GLITCH_2 = 0x2
+  // Configure tuning control. GLITCH_1 is BIT16; BIT4 is TUNING_CONTROL_EN.
+  ControlValue &= ~GL9750_TUNING_CONTROL_GLITCH_1;
+  ControlValue &= ~GL9750_TUNING_CONTROL_GLITCH_2;
+  ControlValue |= GL9750_TUNING_CONTROL_GLITCH_1;
+  ControlValue |= (GL9750_TUNING_CONTROL_GLITCH_2_VALUE << GL9750_TUNING_CONTROL_GLITCH_2_SHIFT);
 
   // Disable tuned clk
   Ctrl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
@@ -549,16 +549,16 @@ Gl9750SetupTuning (
   SdhciWritew (Device, SDHCI_HOST_CONTROL2, Ctrl2);
 
   // Enable tuning parameters control
-  ControlValue &= ~0x10;  // Clear TUNING_CONTROL_EN
-  ControlValue |= 0x10;  // TUNING_CONTROL_EN = 1
-  SdhciWritel (Device, 0x540, ControlValue);
+  ControlValue &= ~GL9750_TUNING_CONTROL_EN;
+  ControlValue |= GL9750_TUNING_CONTROL_EN;
+  SdhciWritel (Device, GL9750_TUNING_CONTROL, ControlValue);
 
   // Write tuning parameters
-  SdhciWritel (Device, 0x544, ParameterValue);
+  SdhciWritel (Device, GL9750_TUNING_PARAMETERS, ParameterValue);
 
   // Disable tuning parameters control
-  ControlValue &= ~0x10;  // Clear TUNING_CONTROL_EN
-  SdhciWritel (Device, 0x540, ControlValue);
+  ControlValue &= ~GL9750_TUNING_CONTROL_EN;
+  SdhciWritel (Device, GL9750_TUNING_CONTROL, ControlValue);
 
   // Clear tuned clk
   Ctrl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);

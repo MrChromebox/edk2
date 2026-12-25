@@ -169,7 +169,7 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 
 // Common GL vendor config control (GL9750/GL9755)
 #define GLI_CFG                     0x800  // Vendor config lock/unlock
-#define  GLI_CFG_EN                 0x00000001  // Bit 0: Enable vendor config writes
+#define  GLI_CFG_EN                 BIT0   // Enable vendor config writes
 
 // GL9750 vendor config registers
 #define GL9750_CFG2                    0x848  // Vendor config register 2 (ASPM/power management)
@@ -197,19 +197,52 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 #define GL9755_SERDES           0x70   // SerDes register for short circuit protection
 #define  GL9755_SERDES_SCP_DIS     0x00080000  // Bit 19: SCP disable (clear to enable)
 
-// GL9750 PLL/SSC registers for clock programming (MMIO)
-#define GL9750_PLL              0x864
-#define  GL9750_PLL_LDIV        0x000003FF  // Bits [9:0]: PLL loop divider
-#define  GL9750_PLL_PDIV        0x00007000  // Bits [14:12]: PLL P divider
-#define  GL9750_PLL_DIR         0x00008000  // Bit 15: PLL direction
-#define  GL9750_PLLSSC_STEP     0x1F000000  // Bits [28:24]: SSC step
-#define  GL9750_PLLSSC_EN       0x80000000  // Bit 31: SSC enable
+// GL9750 vendor MMIO registers used for tuning and PLL programming
+#define GL9750_DRIVING                    0x860
+#define  GL9750_DRIVING_1                 0x00000FFF          // Bits [11:0]
+#define  GL9750_DRIVING_2                 (BIT26 | BIT27)     // Bits [27:26]
+#define  GL9750_DRIVING_1_VALUE           0xFFF
+#define  GL9750_DRIVING_2_VALUE           0x3
+#define  GL9750_DRIVING_2_SHIFT           26
+#define  GL9750_SEL_1                     BIT29
+#define  GL9750_SEL_2                     BIT31
+#define  GL9750_ALL_RST                   (BIT24 | BIT25 | BIT28 | BIT30)
 
-#define GL9750_PLLSSC           0x86C
-#define  GL9750_PLLSSC_PPM      0xFFFF0000  // Bits [31:16]: SSC PPM
+#define GL9750_PLL                        0x864
+#define  GL9750_PLL_LDIV                  0x000003FF          // Bits [9:0]
+#define  GL9750_PLL_PDIV                  (BIT12 | BIT13 | BIT14)
+#define  GL9750_PLL_DIR                   BIT15
+#define  GL9750_PLL_TX2_DLY               (BIT20 | BIT21 | BIT22)
+#define  GL9750_PLL_TX2_INV               BIT23
+#define  GL9750_PLLSSC_STEP               0x1F000000          // Bits [28:24]
+#define  GL9750_PLLSSC_EN                 BIT31
 
-#define GL9750_MISC             0x878
-#define  GL9750_MISC_SSC_OFF    0x04000000  // Bit 26: SSC off
+#define GL9750_PLLSSC                     0x86C
+#define  GL9750_PLLSSC_PPM                0xFFFF0000          // Bits [31:16]
+
+#define GL9750_SW_CTRL                    0x874
+#define  GL9750_SW_CTRL_4                 (BIT6 | BIT7)
+#define  GL9750_SW_CTRL_4_VALUE           0x3
+#define  GL9750_SW_CTRL_4_SHIFT           6
+
+#define GL9750_MISC                       0x878
+#define  GL9750_MISC_TX1_INV              BIT2
+#define  GL9750_MISC_RX_INV               BIT3
+#define  GL9750_MISC_TX1_DLY              (BIT4 | BIT5 | BIT6)
+#define  GL9750_MISC_TX1_DLY_VALUE        0x5
+#define  GL9750_MISC_TX1_DLY_SHIFT        4
+#define  GL9750_MISC_SSC_OFF              BIT26
+
+#define GL9750_TUNING_CONTROL             0x540
+#define  GL9750_TUNING_CONTROL_EN         BIT4
+#define  GL9750_TUNING_CONTROL_GLITCH_1   BIT16
+#define  GL9750_TUNING_CONTROL_GLITCH_2   (BIT19 | BIT20)
+#define  GL9750_TUNING_CONTROL_GLITCH_2_VALUE  0x2
+#define  GL9750_TUNING_CONTROL_GLITCH_2_SHIFT  19
+
+#define GL9750_TUNING_PARAMETERS          0x544
+#define  GL9750_TUNING_PARAMETERS_RX_DLY  (BIT0 | BIT1 | BIT2)
+#define  GL9750_TUNING_PARAMETERS_RX_DLY_VALUE  0x1
 
 // GL9755 PLL/SSC registers for clock programming (PCI config space)
 #define GL9755_PLL              0x64
