@@ -173,10 +173,10 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 
 // GL9750 vendor config registers
 #define GL9750_CFG2                    0x848  // Vendor config register 2 (ASPM/power management)
-#define  GL9750_CFG2_L0S_SUPPORT       0x00000040  // Bit 6: L0s ASPM support
-#define  GL9750_CFG2_L1DLY_MASK        0x1FF80000  // Bits [28:19]: L1 entry delay
-#define  GL9750_CFG2_L1DLY_SHIFT       19
-#define  GL9750_CFG2_L1DLY_84US        0x54  // L1 delay value for 84 units
+#define  GL9750_CFG2_L0S_SUPPORT       BIT6   // L0s ASPM support
+#define  GL9750_CFG2_L1DLY_MASK        (BIT24 | BIT25 | BIT26 | BIT27 | BIT28)
+#define  GL9750_CFG2_L1DLY_SHIFT       24
+#define  GL9750_CFG2_L1DLY_VALUE       0x1F   // Linux GL9750 L1 entry delay
 
 // GL9755 vendor config registers
 #define GL9755_CFG2             0x48   // CFG2 at different offset than GL9750

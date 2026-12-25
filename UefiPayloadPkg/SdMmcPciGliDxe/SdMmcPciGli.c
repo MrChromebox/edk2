@@ -212,9 +212,9 @@ Gl975xInit (
     Value &= ~GL9755_CFG2_L1_LAT_MASK;
     Value |= GL9755_CFG2_L1_LAT_64US;
   } else {
-    // GL9750: Set L1 delay to 84us - single field
+    // GL9750: L1 delay is bits [28:24], value 0x1F
     Value &= ~GL9750_CFG2_L1DLY_MASK;
-    Value |= (GL9750_CFG2_L1DLY_84US << GL9750_CFG2_L1DLY_SHIFT);
+    Value |= (GL9750_CFG2_L1DLY_VALUE << GL9750_CFG2_L1DLY_SHIFT);
   }
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 target = 0x%08X\n", Value));
