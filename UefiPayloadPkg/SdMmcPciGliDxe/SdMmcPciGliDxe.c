@@ -503,7 +503,8 @@ SdMmcPciGliDriverBindingStart (
   //
   Device->BlockIoMedia.MediaId = 0;
   Device->BlockIoMedia.RemovableMedia = !Device->IsEMMC;  // SD cards are removable
-  Device->BlockIoMedia.MediaPresent = TRUE;  // Assume present (updated during init if failed)
+  // Successful eMMC/SD init leaves Status as EFI_SUCCESS. An empty slot is EFI_NOT_FOUND.
+  Device->BlockIoMedia.MediaPresent = !EFI_ERROR (Status);
   Device->BlockIoMedia.LogicalPartition = FALSE;
   Device->BlockIoMedia.ReadOnly = FALSE;
   Device->BlockIoMedia.WriteCaching = FALSE;
