@@ -52,6 +52,158 @@ SdSendAppCmd (
   return EFI_SUCCESS;
 }
 
+#define SD_CARD_DETECT_STABLE_US  200000
+#define SD_CARD_PROBE_ACMD41_RETRY  10
+
+/**
+  Wait for SDHCI card-detect to settle, then report whether a card is present.
+
+  @param[in] Device  Device context
+
+  @retval TRUE   Card detect reports a card
+  @retval FALSE  Slot looks empty
+**/
+STATIC
+BOOLEAN
+SdWaitCardPresent (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  UINT32  Timeout;
+  UINT32  PresentState;
+
+  Timeout = SD_CARD_DETECT_STABLE_US;
+  do {
+    PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+    if ((PresentState & SDHCI_CARD_STATE_STABLE) != 0) {
+      return (PresentState & SDHCI_CARD_PRESENT) != 0;
+    }
+
+    gBS->Stall (1000);
+    Timeout -= 1000;
+  } while (Timeout > 0);
+
+  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+  DEBUG ((DEBUG_WARN, "SdMmcPciGli: Card detect did not stabilize (PRESENT_STATE=0x%08x)\n", PresentState));
+  return (PresentState & SDHCI_CARD_PRESENT) != 0;
+}
+
+/**
+  Probe the SD bus when card-detect reports an empty slot.
+
+  CMD0 has no response, so CMD8 or ACMD41 is required to tell an empty
+  slot from a seated card whose CD pin is stuck.
+
+  @param[in] Device  Device context
+
+  @retval TRUE   A card responded
+  @retval FALSE  No card responded
+**/
+STATIC
+BOOLEAN
+SdProbeCard (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Response[4];
+  UINT32      Retry;
+  UINT32      Arg;
+
+  Status = SdhciSendCommand (Device, MMC_CMD_GO_IDLE_STATE, 0, 0, Response, NULL, 0, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  gBS->Stall (25000);
+
+  Status = SdhciSendCommand (
+             Device,
+             SD_CMD_SEND_IF_COND,
+             SD_CMD8_VHS_27_36 | SD_CMD8_CHECK_PATTERN,
+             MMC_RSP_R7,
+             Response,
+             NULL,
+             0,
+             0,
+             FALSE
+             );
+  if (!EFI_ERROR (Status) && ((Response[0] & 0xFF) == SD_CMD8_CHECK_PATTERN)) {
+    return TRUE;
+  }
+
+  Device->RelativeCardAddress = 0;
+  for (Retry = 0; Retry < SD_CARD_PROBE_ACMD41_RETRY; Retry++) {
+    Arg    = SD_OCR_HCS | SD_OCR_S18R | SD_OCR_VDD_32_33 | 0x00FF8000;
+    Status = SdSendAppCmd (Device, SD_ACMD_SEND_OP_COND, Arg, MMC_RSP_R3, Response);
+    if (EFI_ERROR (Status)) {
+      return FALSE;
+    }
+
+    if ((Response[0] & OCR_BUSY) != 0) {
+      return TRUE;
+    }
+
+    gBS->Stall (10000);
+  }
+
+  return FALSE;
+}
+
+/**
+  Report whether an SD card is present.
+
+  Uses the SDHCI card-detect bit unless a previous probe found a card
+  while CD reported empty. In that case CMD13 confirms the card is still
+  seated.
+
+  @param[in] Device  Device context
+
+  @retval TRUE   Card is present
+  @retval FALSE  Slot is empty
+**/
+BOOLEAN
+SdCardIsPresent (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      PresentState;
+  UINT32      Response[4];
+
+  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+  if ((PresentState & SDHCI_CARD_PRESENT) != 0) {
+    Device->CardDetectUntrusted = FALSE;
+    return TRUE;
+  }
+
+  if (!Device->CardDetectUntrusted || !Device->BlockIoMedia.MediaPresent) {
+    return FALSE;
+  }
+
+  if (Device->RelativeCardAddress == 0) {
+    return TRUE;
+  }
+
+  Status = SdhciSendCommand (
+             Device,
+             MMC_CMD_SEND_STATUS,
+             Device->RelativeCardAddress << 16,
+             MMC_RSP_R1,
+             Response,
+             NULL,
+             0,
+             0,
+             FALSE
+             );
+  if (EFI_ERROR (Status)) {
+    Device->CardDetectUntrusted = FALSE;
+    return FALSE;
+  }
+
+  return TRUE;
+}
+
 #define SD_UHS_VOLTAGE_RETRIES  3
 
 /**
@@ -201,12 +353,21 @@ SdInitCard (
   //
   // Check if card is present (for removable SD cards)
   //
-  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-  if (!(PresentState & SDHCI_CARD_PRESENT)) {
-    DEBUG ((DEBUG_WARN, "SdMmcPciGli: No SD card present (PRESENT_STATE=0x%08x)\n", PresentState));
-    return EFI_NOT_FOUND;
+  if (SdWaitCardPresent (Device)) {
+    Device->CardDetectUntrusted = FALSE;
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Card present detected\n"));
+  } else {
+    PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: Card detect reports empty (PRESENT_STATE=0x%08x), probing bus\n", PresentState));
+    if (!SdProbeCard (Device)) {
+      DEBUG ((DEBUG_WARN, "SdMmcPciGli: No SD card present (PRESENT_STATE=0x%08x)\n", PresentState));
+      Device->CardDetectUntrusted = FALSE;
+      return EFI_NOT_FOUND;
+    }
+
+    Device->CardDetectUntrusted = TRUE;
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card responded with card-detect empty\n"));
   }
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Card present detected\n"));
 
   //
   // Clear any leftover timing modes from previous boot/hot-plug

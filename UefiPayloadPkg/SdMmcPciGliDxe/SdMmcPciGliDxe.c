@@ -42,7 +42,6 @@ SdMmcPciGliDetectMedia (
   )
 {
   EFI_STATUS  Status;
-  UINT32      PresentState;
   BOOLEAN     CurrentPresent;
   BOOLEAN     PreviousPresent;
 
@@ -50,8 +49,7 @@ SdMmcPciGliDetectMedia (
     return EFI_SUCCESS;
   }
 
-  PresentState    = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-  CurrentPresent  = (PresentState & SDHCI_CARD_PRESENT) != 0;
+  CurrentPresent  = SdCardIsPresent (Device);
   PreviousPresent = Device->BlockIoMedia.MediaPresent;
 
   if (!CurrentPresent) {

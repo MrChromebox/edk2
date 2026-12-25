@@ -68,6 +68,7 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 #define  SDHCI_CMD_INHIBIT          0x00000001
 #define  SDHCI_DATA_INHIBIT         0x00000002
 #define  SDHCI_CARD_PRESENT         0x00010000
+#define  SDHCI_CARD_STATE_STABLE    0x00020000
 
 #define SDHCI_HOST_CONTROL          0x28
 #define  SDHCI_CTRL_4BITBUS         0x02
@@ -450,6 +451,7 @@ typedef struct {
   // Media change detection for removable media
   EFI_EVENT                   MediaChangeEvent;  // Timer for polling
   BOOLEAN                     MediaInitFailed;   // Init failed with card still seated
+  BOOLEAN                     CardDetectUntrusted; // Card found while CD reported empty
 
   // ADMA support
   SDHCI_ADMA_DESC             *AdmaDescs;
@@ -593,6 +595,11 @@ MmcStartup (
 // From SdMmcPciGliSd.c
 EFI_STATUS
 SdStartup (
+  IN SD_MMC_CB_DEVICE  *Device
+  );
+
+BOOLEAN
+SdCardIsPresent (
   IN SD_MMC_CB_DEVICE  *Device
   );
 
