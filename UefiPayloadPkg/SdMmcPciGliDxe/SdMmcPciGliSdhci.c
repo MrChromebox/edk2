@@ -288,7 +288,9 @@ SdhciSendCommand (
   // Wait for CMD and DAT lines to be ready
   // For R1B responses (busy), we need to wait for DATA_INHIBIT to clear as well
   //
-  Timeout = 10000;
+  // Depthcharge waits up to 1 s for inhibit bits to clear. After a write,
+  // DAT0 can stay busy well past 10 ms.
+  Timeout = 1000000;
   InhibitMask = SDHCI_CMD_INHIBIT;
   if (DataBuffer != NULL || (ResponseType & MMC_RSP_BUSY)) {
     InhibitMask |= SDHCI_DATA_INHIBIT;
