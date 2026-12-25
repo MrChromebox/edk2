@@ -19,7 +19,7 @@ EFI_DRIVER_BINDING_PROTOCOL gSdMmcPciGliDriverBinding = {
   SdMmcPciGliDriverBindingSupported,
   SdMmcPciGliDriverBindingStart,
   SdMmcPciGliDriverBindingStop,
-  0x10,
+  0x11,
   NULL,  // ImageHandle - will be set in entry point
   NULL   // DriverBindingHandle - will be set in entry point
 };
