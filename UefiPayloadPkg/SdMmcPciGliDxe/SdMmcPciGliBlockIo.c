@@ -185,6 +185,12 @@ SdMmcDcBlockIoReadBlocks (
     return EFI_SUCCESS;
   }
 
+  if ((Device->BlockIoMedia.IoAlign > 0) &&
+      (((UINTN)Buffer & (Device->BlockIoMedia.IoAlign - 1)) != 0))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
   if (BufferSize % Device->BlockSize != 0) {
     return EFI_BAD_BUFFER_SIZE;
   }
@@ -272,6 +278,12 @@ SdMmcDcBlockIoWriteBlocks (
 
   if (BufferSize == 0) {
     return EFI_SUCCESS;
+  }
+
+  if ((Device->BlockIoMedia.IoAlign > 0) &&
+      (((UINTN)Buffer & (Device->BlockIoMedia.IoAlign - 1)) != 0))
+  {
+    return EFI_INVALID_PARAMETER;
   }
 
   if (BufferSize % Device->BlockSize != 0) {
