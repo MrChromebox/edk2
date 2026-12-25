@@ -476,19 +476,16 @@ SdMmcPciGliDriverBindingStart (
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Initializing SD card...\n"));
     Status = SdStartup (Device);
     if (EFI_ERROR (Status)) {
+      // Empty slot or unusable card: keep BlockIo and hot-plug alive so a
+      // later insert can initialize the slot without a reboot.
+      Device->BlockSize = 512;
+      Device->TotalBlocks = 0;
+      Device->HighCapacity = TRUE;
+      Device->BlockIoMedia.MediaPresent = FALSE;
       if (Status == EFI_NOT_FOUND) {
-        // SD card not present - this is OK for removable media
-        // Set defaults and continue (BlockIo will report no media, hot-plug will detect insertion)
-        Device->BlockSize = 512;
-        Device->TotalBlocks = 0;
-        Device->HighCapacity = TRUE;
-        Device->BlockIoMedia.MediaPresent = FALSE;
         DEBUG ((DEBUG_INFO, "SdMmcPciGli: No SD card present, installing driver for hot-plug support\n"));
       } else {
-        // Actual initialization failure (timeout, device error, etc.)
-        // Don't install BlockIo protocol - controller is not functional
-        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SD card initialization failed: %r\n", Status));
-        goto Error;
+        DEBUG ((DEBUG_WARN, "SdMmcPciGli: SD card initialization failed: %r, waiting for hot-plug\n", Status));
       }
     }
   }
@@ -503,7 +500,7 @@ SdMmcPciGliDriverBindingStart (
   //
   Device->BlockIoMedia.MediaId = 0;
   Device->BlockIoMedia.RemovableMedia = !Device->IsEMMC;  // SD cards are removable
-  // Successful eMMC/SD init leaves Status as EFI_SUCCESS. An empty slot is EFI_NOT_FOUND.
+  // Successful eMMC/SD init leaves Status as EFI_SUCCESS. Empty or failed SD stays absent.
   Device->BlockIoMedia.MediaPresent = !EFI_ERROR (Status);
   Device->BlockIoMedia.LogicalPartition = FALSE;
   Device->BlockIoMedia.ReadOnly = FALSE;
