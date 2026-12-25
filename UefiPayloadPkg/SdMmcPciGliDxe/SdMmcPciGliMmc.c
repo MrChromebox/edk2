@@ -293,7 +293,7 @@ MmcStartup (
       Status = SdhciSetClock (Device, 52000000);
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set 52 MHz clock: %r\n", Status));
-        goto HS200Complete;
+        goto Hs400Failed;
       }
       DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Host set to HS timing @ 52 MHz\n"));
 
@@ -301,7 +301,7 @@ MmcStartup (
       Status = SdhciSendCommand (Device, MMC_CMD_SEND_STATUS, Device->RelativeCardAddress << 16, MMC_RSP_R1, Response, NULL, 0, 0, FALSE);
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: Status check failed after HS switch: %r\n", Status));
-        goto HS200Complete;
+        goto Hs400Failed;
       }
       DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Card status after HS switch = 0x%08x\n", Response[0]));
 
@@ -318,7 +318,7 @@ MmcStartup (
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to switch to 8-bit DDR%s: %r\n",
                 UseEnhancedStrobe ? "+Strobe" : "", Status));
-        goto HS200Complete;
+        goto Hs400Failed;
       }
 
       // Configure host for 8-bit bus (matches depthcharge mmc_set_bus_width)
@@ -331,7 +331,7 @@ MmcStartup (
       Status = SdhciSendCommand (Device, MMC_CMD_SWITCH, SwitchArg, MMC_RSP_R1B, Response, NULL, 0, 0, FALSE);
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to switch to HS400: %r\n", Status));
-        goto HS200Complete;
+        goto Hs400Failed;
       }
 
       // Step 4: Configure host for HS400 timing and 200 MHz (matches depthcharge mmc_set_timing)
@@ -348,7 +348,7 @@ MmcStartup (
       Status = SdhciSetClock (Device, 200000000);
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set 200 MHz for HS400: %r\n", Status));
-        goto HS200Complete;
+        goto Hs400Failed;
       }
 
       // Step 5: Enable Enhanced Strobe in GL9763E register if using HS400-ES
@@ -371,17 +371,28 @@ FallbackToHS:
     //
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switching to HS mode (52 MHz)...\n"));
 
+    if (Device->IsGL9763E) {
+      Gl9763eSetEnhancedStrobe (Device, FALSE);
+    }
+
     SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
     HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
     HostControl2 &= ~(SDHCI_CTRL_UHS_MASK | SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+    HostControl2 |= SDHCI_CTRL_UHS_SDR25;
     SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+    // Commands need a running clock. Stay at 400 kHz until the card is in HS.
+    Status = SdhciSetClock (Device, 400000);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set 400 kHz for HS fallback: %r\n", Status));
+    }
 
     SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
                 (EXT_CSD_HS_TIMING << 16) |
                 (EXT_CSD_TIMING_HS << 8);
     Status = SdhciSendCommand (Device, MMC_CMD_SWITCH, SwitchArg, MMC_RSP_R1B, Response, NULL, 0, 0, FALSE);
     if (!EFI_ERROR (Status)) {
-      // Switch bus width to 8-bit
+      // Switch bus width to 8-bit SDR
       SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
                   (EXT_CSD_BUS_WIDTH << 16) |
                   (EXT_CSD_BUS_WIDTH_8 << 8);
@@ -399,6 +410,84 @@ FallbackToHS:
       }
     }
   }
+
+  goto MmcStartupDone;
+
+Hs400Failed:
+  //
+  // HS400 left the card in HS, DDR, or HS400 while the host is still at
+  // 52 MHz SDR. Put both sides back into HS200, which already succeeded.
+  //
+  DEBUG ((DEBUG_WARN, "SdMmcPciGli: HS400 upgrade failed, restoring HS200\n"));
+
+  if (Device->IsGL9763E) {
+    Gl9763eSetEnhancedStrobe (Device, FALSE);
+  }
+
+  SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 &= ~(SDHCI_CTRL_UHS_MASK | SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+  HostControl2 |= SDHCI_CTRL_UHS_SDR25;
+  HostControl2 |= SDHCI_CTRL_180V_SIGNALING_ENABLE;
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+  Status = SdhciSetClock (Device, 52000000);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set 52 MHz while restoring HS200: %r\n", Status));
+    goto FallbackToHS;
+  }
+
+  SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
+              (EXT_CSD_HS_TIMING << 16) |
+              (EXT_CSD_TIMING_HS << 8);
+  Status = SdhciSendCommand (Device, MMC_CMD_SWITCH, SwitchArg, MMC_RSP_R1B, Response, NULL, 0, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    goto FallbackToHS;
+  }
+
+  SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
+              (EXT_CSD_BUS_WIDTH << 16) |
+              (EXT_CSD_BUS_WIDTH_8 << 8);
+  Status = SdhciSendCommand (Device, MMC_CMD_SWITCH, SwitchArg, MMC_RSP_R1B, Response, NULL, 0, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    goto FallbackToHS;
+  }
+
+  HostControl = SdhciReadb (Device, SDHCI_HOST_CONTROL);
+  HostControl |= SDHCI_CTRL_8BITBUS | SDHCI_CTRL_HISPD;
+  SdhciWriteb (Device, SDHCI_HOST_CONTROL, HostControl);
+
+  SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
+              (EXT_CSD_HS_TIMING << 16) |
+              (EXT_CSD_TIMING_HS200 << 8);
+  Status = SdhciSendCommand (Device, MMC_CMD_SWITCH, SwitchArg, MMC_RSP_R1B, Response, NULL, 0, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    goto FallbackToHS;
+  }
+
+  SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 &= ~SDHCI_CTRL_UHS_MASK;
+  HostControl2 &= ~SDHCI_CTRL_DRV_TYPE_MASK;
+  HostControl2 |= SDHCI_CTRL_UHS_SDR104;
+  HostControl2 |= SDHCI_CTRL_DRV_TYPE_A;
+  HostControl2 |= SDHCI_CTRL_180V_SIGNALING_ENABLE;
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+  Status = SdhciSetClock (Device, 200000000);
+  if (EFI_ERROR (Status)) {
+    goto FallbackToHS;
+  }
+
+  Status = SdhciExecuteTuning (Device, MMC_CMD_SEND_TUNING_BLOCK, 128);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: HS200 retune failed: %r\n", Status));
+    goto FallbackToHS;
+  }
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: Restored HS200 @ 200 MHz after HS400 failure\n"));
+
+MmcStartupDone:
 
   FreePool (ExtCsd);
 
