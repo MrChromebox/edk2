@@ -270,6 +270,26 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 #define GL9763E_SDHC_EMMC_CTRL      0x52C
 #define  GL9763E_ENHANCED_STROBE    0x00000100  // Bit 8
 
+// GL9763E PCI vendor registers (Linux gl9763e_hw_setting / coreboot gl9763e_init)
+#define GL9763E_VHS                 0x884
+#define  GL9763E_VHS_REV            (BIT16 | BIT17 | BIT18 | BIT19)
+#define  GL9763E_VHS_REV_R          0x0
+#define  GL9763E_VHS_REV_W          0x2
+#define  GL9763E_VHS_REV_SHIFT      16
+#define GL9763E_SCR                 0x8E0
+#define  GL9763E_SCR_AXI_REQ        BIT9
+#define GL9763E_CFG2                0x8A4
+#define  GL9763E_CFG2_L1DLY_MASK    (BIT19 | BIT20 | BIT21 | BIT22 | BIT23 | \
+                                     BIT24 | BIT25 | BIT26 | BIT27 | BIT28)
+#define  GL9763E_CFG2_L1DLY_VALUE   0x54        // Linux 21 us L1 entry delay
+#define  GL9763E_CFG2_L1DLY_SHIFT   19
+#define GL9763E_MMC_CTRL            0x960
+#define  GL9763E_HS400_SLOW         BIT3
+#define GL9763E_CLKRXDLY            0x934
+#define  GL9763E_HS400_RXDLY_MASK   (BIT28 | BIT29 | BIT30 | BIT31)
+#define  GL9763E_HS400_RXDLY_VALUE  0x5
+#define  GL9763E_HS400_RXDLY_SHIFT  28
+
 //
 // PCI Configuration Space Registers (Common)
 //
@@ -578,6 +598,11 @@ SdStartup (
 // From SdMmcPciGliGli.c
 EFI_STATUS
 Gl975xInit (
+  IN SD_MMC_CB_DEVICE  *Device
+  );
+
+EFI_STATUS
+Gl9763eInit (
   IN SD_MMC_CB_DEVICE  *Device
   );
 

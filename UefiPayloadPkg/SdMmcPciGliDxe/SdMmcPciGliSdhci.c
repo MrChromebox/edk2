@@ -1023,10 +1023,15 @@ SdhciInit (
   }
 
   //
-  // Genesys Logic vendor-specific initialization (GL9750, GL9755)
+  // Genesys Logic vendor-specific initialization
   //
   if (Device->IsGL9750 || Device->IsGL9755) {
     Status = Gl975xInit (Device);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  } else if (Device->IsGL9763E) {
+    Status = Gl9763eInit (Device);
     if (EFI_ERROR (Status)) {
       return Status;
     }

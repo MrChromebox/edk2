@@ -277,6 +277,183 @@ Gl975xInit (
 }
 
 /**
+  Set GL9763E vendor header space access mode.
+
+  @param[in] Device  Device context
+  @param[in] Mode    GL9763E_VHS_REV_W or GL9763E_VHS_REV_R
+
+  @retval EFI_SUCCESS  Mode programmed
+  @retval Others       PCI I/O error
+**/
+STATIC
+EFI_STATUS
+Gl9763eSetVhsMode (
+  IN SD_MMC_CB_DEVICE  *Device,
+  IN UINT32            Mode
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Value;
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_VHS,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Value &= ~GL9763E_VHS_REV;
+  Value |= (Mode << GL9763E_VHS_REV_SHIFT);
+
+  return Device->PciIo->Pci.Write (
+                             Device->PciIo,
+                             EfiPciIoWidthUint32,
+                             GL9763E_VHS,
+                             1,
+                             &Value
+                             );
+}
+
+/**
+  Initialize GL9763E vendor registers.
+  Based on Linux gl9763e_hw_setting() and coreboot gl9763e_init().
+
+  @param[in] Device  Device context
+
+  @retval EFI_SUCCESS  Initialization successful
+  @retval Others       PCI I/O error
+**/
+EFI_STATUS
+Gl9763eInit (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Value;
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9763E vendor init start\n"));
+
+  Status = Gl9763eSetVhsMode (Device, GL9763E_VHS_REV_W);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to unlock GL9763E VHS: %r\n", Status));
+    return Status;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_SCR,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value |= GL9763E_SCR_AXI_REQ;
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_SCR,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_MMC_CTRL,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value &= ~GL9763E_HS400_SLOW;
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_MMC_CTRL,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CFG2,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value &= ~GL9763E_CFG2_L1DLY_MASK;
+  Value |= (GL9763E_CFG2_L1DLY_VALUE << GL9763E_CFG2_L1DLY_SHIFT);
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CFG2,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CLKRXDLY,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value &= ~GL9763E_HS400_RXDLY_MASK;
+  Value |= (GL9763E_HS400_RXDLY_VALUE << GL9763E_HS400_RXDLY_SHIFT);
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CLKRXDLY,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Device->PciIo->Flush (Device->PciIo);
+
+RestoreVhs:
+  if (EFI_ERROR (Gl9763eSetVhsMode (Device, GL9763E_VHS_REV_R)) && !EFI_ERROR (Status)) {
+    Status = EFI_DEVICE_ERROR;
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: GL9763E vendor init failed: %r\n", Status));
+    return Status;
+  }
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9763E vendor init complete\n"));
+  return EFI_SUCCESS;
+}
+
+/**
   Enable or disable Enhanced Strobe for HS400-ES mode.
   Based on Depthcharge's gl9763e_set_ios().
 
