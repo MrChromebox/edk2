@@ -444,7 +444,12 @@ SdStartup (
                  TRUE
                  );
 
-      if (!EFI_ERROR (Status)) {
+      if (!EFI_ERROR (Status) && ((SwitchStatus[16] & 0x0F) != 0x01)) {
+        // Group 1 selection is the low nibble of status byte 16. 0xF means refused.
+        DEBUG ((DEBUG_WARN, "SdMmcPciGli: Card refused High Speed switch (status=0x%x)\n",
+                SwitchStatus[16] & 0x0F));
+        Status = SdhciSetClock (Device, 25000000);
+      } else if (!EFI_ERROR (Status)) {
         // Disable clock before changing timing (required by SDHCI spec)
         SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
 
@@ -523,7 +528,10 @@ SdStartup (
                          TRUE
                          );
 
-              if (!EFI_ERROR (Status)) {
+              if (!EFI_ERROR (Status) && ((SwitchStatus[16] & 0x0F) != TargetMode)) {
+                DEBUG ((DEBUG_WARN, "SdMmcPciGli: Card refused %a switch (status=0x%x)\n",
+                        ModeName, SwitchStatus[16] & 0x0F));
+              } else if (!EFI_ERROR (Status)) {
                 // Stop clock before changing timing
                 SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
 
