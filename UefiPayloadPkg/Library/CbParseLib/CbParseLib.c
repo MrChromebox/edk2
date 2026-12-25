@@ -1272,7 +1272,7 @@ ParsePciResourceHandoff (
   UINT32                          Index;
   UINT32                          Other;
   UINT32                          RootIndex;
-  BOOLEAN                         SegmentFound;
+  BOOLEAN                         RootFound;
 
   if ((Hob == NULL) || (Roots == NULL) || (Functions == NULL)) {
     return RETURN_INVALID_PARAMETER;
@@ -1327,15 +1327,18 @@ ParsePciResourceHandoff (
   }
 
   for (Index = 0; Index < Record->function_count; Index++) {
-    SegmentFound = FALSE;
+    RootFound = FALSE;
     for (RootIndex = 0; RootIndex < Record->root_count; RootIndex++) {
-      if ((*Roots)[RootIndex].segment == (*Functions)[Index].segment) {
-        SegmentFound = TRUE;
+      if (((*Roots)[RootIndex].segment == (*Functions)[Index].segment) &&
+          ((*Functions)[Index].bus >= (*Roots)[RootIndex].bus_start) &&
+          ((*Functions)[Index].bus <= (*Roots)[RootIndex].bus_end))
+      {
+        RootFound = TRUE;
         break;
       }
     }
 
-    if (!SegmentFound) {
+    if (!RootFound) {
       DEBUG ((
         DEBUG_ERROR,
         "PCI resource handoff function %04x:%02x:%02x.%x has no matching root\n",

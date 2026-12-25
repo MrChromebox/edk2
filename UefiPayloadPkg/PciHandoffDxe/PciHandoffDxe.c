@@ -728,25 +728,72 @@ FindBridgeForSecondary (
   return NULL;
 }
 
+/**
+  Find the handoff root that owns a bus on a segment.
+
+  Several roots can share a segment and split the bus range. Match both
+  the segment and the function or controller bus.
+
+  @param[in] Roots      Table root array.
+  @param[in] RootCount  Number of table roots.
+  @param[in] Segment    PCI segment number.
+  @param[in] Bus        Bus number to locate.
+
+  @return The matching root, or NULL if no root covers the bus.
+**/
 STATIC
-EFI_STATUS
-GetRootBusStart (
-  IN  struct cb_pci_root  *Roots,
-  IN  UINT32              RootCount,
-  IN  UINT16              Segment,
-  OUT UINT8               *BusStart
+struct cb_pci_root *
+FindRootForBus (
+  IN struct cb_pci_root  *Roots,
+  IN UINT32              RootCount,
+  IN UINT16              Segment,
+  IN UINT8               Bus
   )
 {
   UINT32  Index;
 
   for (Index = 0; Index < RootCount; Index++) {
-    if (Roots[Index].segment == Segment) {
-      *BusStart = Roots[Index].bus_start;
-      return EFI_SUCCESS;
+    if ((Roots[Index].segment == Segment) &&
+        (Bus >= Roots[Index].bus_start) &&
+        (Bus <= Roots[Index].bus_end))
+    {
+      return &Roots[Index];
     }
   }
 
-  return EFI_NOT_FOUND;
+  return NULL;
+}
+
+/**
+  Read the root-bridge bus start from the controller device path.
+
+  PciHostBridgeLibHandoff sets the ACPI UID to that root's bus_start.
+
+  @param[in]  Path      Root-bridge device path.
+  @param[out] BusStart  Root bus start from the ACPI UID.
+
+  @retval TRUE   The ACPI node was found.
+  @retval FALSE  The device path has no ACPI node.
+**/
+STATIC
+BOOLEAN
+GetRootPathBusStart (
+  IN  EFI_DEVICE_PATH_PROTOCOL  *Path,
+  OUT UINT8                     *BusStart
+  )
+{
+  EFI_DEVICE_PATH_PROTOCOL  *Node;
+
+  for (Node = Path; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
+    if ((DevicePathType (Node) == ACPI_DEVICE_PATH) &&
+        (DevicePathSubType (Node) == ACPI_DP))
+    {
+      *BusStart = (UINT8)((ACPI_HID_DEVICE_PATH *)Node)->UID;
+      return TRUE;
+    }
+  }
+
+  return FALSE;
 }
 
 STATIC
@@ -765,14 +812,18 @@ CreateDevicePath (
   EFI_DEVICE_PATH_PROTOCOL  *Next;
   struct cb_pci_function    *Stack[PCI_HANDOFF_MAX_PATH_DEPTH];
   struct cb_pci_function    *Parent;
+  struct cb_pci_root        *Root;
   UINT8                     RootBus;
   UINT8                     Bus;
   UINTN                     Depth;
   UINTN                     Index;
 
-  if (EFI_ERROR (GetRootBusStart (Roots, RootCount, Func->segment, &RootBus))) {
+  Root = FindRootForBus (Roots, RootCount, Func->segment, Func->bus);
+  if (Root == NULL) {
     return NULL;
   }
+
+  RootBus = Root->bus_start;
 
   Depth = 0;
   Bus   = Func->bus;
@@ -968,7 +1019,7 @@ GetOwnerBusRange (
   )
 {
   struct cb_pci_function  *Bridge;
-  UINT32                  Index;
+  struct cb_pci_root      *Root;
 
   Bridge = FindBridgeForBus (Functions, FunctionCount, Func->segment, Func->bus);
   if (Bridge != NULL) {
@@ -977,15 +1028,14 @@ GetOwnerBusRange (
     return EFI_SUCCESS;
   }
 
-  for (Index = 0; Index < RootCount; Index++) {
-    if (Roots[Index].segment == Func->segment) {
-      *BusStart = Roots[Index].bus_start;
-      *BusEnd   = Roots[Index].bus_end;
-      return EFI_SUCCESS;
-    }
+  Root = FindRootForBus (Roots, RootCount, Func->segment, Func->bus);
+  if (Root == NULL) {
+    return EFI_NOT_FOUND;
   }
 
-  return EFI_NOT_FOUND;
+  *BusStart = Root->bus_start;
+  *BusEnd   = Root->bus_end;
+  return EFI_SUCCESS;
 }
 
 /**
@@ -1352,7 +1402,7 @@ VerifyBridgeTopology (
 {
   UINT32                  Index;
   UINT32                  Other;
-  UINT8                   RootBus;
+  struct cb_pci_root      *Root;
   struct cb_pci_function  *Parent;
 
   for (Index = 0; Index < FunctionCount; Index++) {
@@ -1375,11 +1425,24 @@ VerifyBridgeTopology (
       }
     }
 
-    if (EFI_ERROR (GetRootBusStart (Roots, RootCount, Functions[Index].segment, &RootBus))) {
+    Root = FindRootForBus (
+             Roots,
+             RootCount,
+             Functions[Index].segment,
+             Functions[Index].bus
+             );
+    if (Root == NULL) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "PCI handoff has no root for %02x:%02x.%x\n",
+        Functions[Index].bus,
+        Functions[Index].devfn >> 3,
+        Functions[Index].devfn & 7
+        ));
       return EFI_DEVICE_ERROR;
     }
 
-    if (Functions[Index].bus == RootBus) {
+    if (Functions[Index].bus == Root->bus_start) {
       continue;
     }
 
@@ -1589,15 +1652,16 @@ EnumerateRoot (
   }
 
   Root = NULL;
-  for (Index = 0; Index < Hob->RootCount; Index++) {
-    if (Roots[Index].segment == RootIo->SegmentNumber) {
-      Root = &Roots[Index];
-      break;
-    }
+  if (GetRootPathBusStart (RootPath, &Bus)) {
+    Root = FindRootForBus (Roots, Hob->RootCount, (UINT16)RootIo->SegmentNumber, Bus);
   }
 
   if (Root == NULL) {
-    DEBUG ((DEBUG_ERROR, "PCI handoff has no root for segment %u\n", RootIo->SegmentNumber));
+    DEBUG ((
+      DEBUG_ERROR,
+      "PCI handoff has no root for segment %u\n",
+      RootIo->SegmentNumber
+      ));
     return EFI_DEVICE_ERROR;
   }
 
