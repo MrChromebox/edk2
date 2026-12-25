@@ -309,7 +309,9 @@ Gl9750SscEnable (
 {
   UINT32  Misc;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Misc = SdhciReadl (Device, GL9750_MISC);
+  GliVendorConfigLockUnlock (Device, TRUE);
   return (Misc & GL9750_MISC_SSC_OFF) == 0;  // SSC enabled if bit is NOT set
 }
 
@@ -325,9 +327,11 @@ Gl9750DisableSscPll (
 {
   UINT32  Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Pll = SdhciReadl (Device, GL9750_PLL);
   Pll &= ~(GL9750_PLL_DIR | GL9750_PLLSSC_EN);
   SdhciWritel (Device, GL9750_PLL, Pll);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
@@ -350,6 +354,7 @@ Gl9750SetSsc (
   UINT32  Pll;
   UINT32  Ssc;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Pll = SdhciReadl (Device, GL9750_PLL);
   Ssc = SdhciReadl (Device, GL9750_PLLSSC);
 
@@ -361,6 +366,7 @@ Gl9750SetSsc (
 
   SdhciWritel (Device, GL9750_PLLSSC, Ssc);
   SdhciWritel (Device, GL9750_PLL, Pll);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
@@ -382,12 +388,14 @@ Gl9750SetPll (
 {
   UINT32  Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Pll = SdhciReadl (Device, GL9750_PLL);
 
   Pll &= ~(GL9750_PLL_LDIV | GL9750_PLL_PDIV | GL9750_PLL_DIR);
   Pll |= ((UINT32)Ldiv & 0x3FF) | (((UINT32)Pdiv & 0x7) << 12) | (Dir ? GL9750_PLL_DIR : 0);
 
   SdhciWritel (Device, GL9750_PLL, Pll);
+  GliVendorConfigLockUnlock (Device, TRUE);
 
   // Wait for PLL to stabilize
   gBS->Stall (1000);  // 1ms
@@ -581,6 +589,7 @@ Gl9755SscEnable (
   EFI_STATUS  Status;
   UINT32      Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -588,6 +597,7 @@ Gl9755SscEnable (
                                 1,
                                 &Pll
                                 );
+  GliVendorConfigLockUnlock (Device, TRUE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to read GL9755 PLL register: %r\n", Status));
     return FALSE;
@@ -609,6 +619,7 @@ Gl9755DisableSscPll (
   EFI_STATUS  Status;
   UINT32      Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -618,6 +629,7 @@ Gl9755DisableSscPll (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -633,10 +645,12 @@ Gl9755DisableSscPll (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to disable GL9755 PLL SSC: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
   Device->PciIo->Flush (Device->PciIo);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
@@ -660,6 +674,7 @@ Gl9755SetSsc (
   UINT32      Pll;
   UINT32      Ssc;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -669,6 +684,7 @@ Gl9755SetSsc (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -684,6 +700,7 @@ Gl9755SetSsc (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -696,6 +713,7 @@ Gl9755SetSsc (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLLSSC: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -727,6 +745,7 @@ Gl9755SetSsc (
   }
 
   Device->PciIo->Flush (Device->PciIo);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
@@ -749,6 +768,7 @@ Gl9755SetPll (
   EFI_STATUS  Status;
   UINT32      Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -758,6 +778,7 @@ Gl9755SetPll (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -776,6 +797,7 @@ Gl9755SetPll (
   }
 
   Device->PciIo->Flush (Device->PciIo);
+  GliVendorConfigLockUnlock (Device, TRUE);
 
   // Wait for PLL to stabilize (per Linux kernel)
   gBS->Stall (1000);  // 1ms
