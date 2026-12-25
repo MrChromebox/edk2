@@ -8,67 +8,6 @@
 
 #include "SdMmcPciGliDxe.h"
 
-/**
-  Check if media is present and update media status.
-  For removable media (SD cards), checks PRESENT_STATE register.
-  For eMMC, always returns TRUE.
-
-  @param[in] Device  Device context
-
-  @retval EFI_SUCCESS       Media is present
-  @retval EFI_NO_MEDIA      No media in device
-  @retval EFI_MEDIA_CHANGED Media was changed
-**/
-STATIC
-EFI_STATUS
-CheckMediaPresence (
-  IN SD_MMC_CB_DEVICE  *Device
-  )
-{
-  BOOLEAN  CurrentPresent;
-  BOOLEAN  PreviousPresent;
-  UINT32   PresentState;
-
-  //
-  // eMMC is always present (embedded)
-  //
-  if (Device->IsEMMC) {
-    return EFI_SUCCESS;
-  }
-
-  //
-  // For SD cards, check PRESENT_STATE register
-  //
-  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-  CurrentPresent = (PresentState & SDHCI_CARD_PRESENT) != 0;
-  PreviousPresent = Device->BlockIoMedia.MediaPresent;
-
-  //
-  // Check if media state changed
-  //
-  if (CurrentPresent != PreviousPresent) {
-    Device->BlockIoMedia.MediaPresent = CurrentPresent;
-    Device->BlockIoMedia.MediaId++;  // Increment to indicate media change
-
-    if (CurrentPresent) {
-      DEBUG ((DEBUG_INFO, "SdMmcPciGli: Media status: inserted\n"));
-    } else {
-      DEBUG ((DEBUG_INFO, "SdMmcPciGli: Media status: removed\n"));
-    }
-
-    return EFI_MEDIA_CHANGED;
-  }
-
-  //
-  // No change, but check current state
-  //
-  if (!CurrentPresent) {
-    return EFI_NO_MEDIA;
-  }
-
-  return EFI_SUCCESS;
-}
-
 //
 // SDHCI BLOCK_COUNT is 16 bits. 65536 wraps to 0.
 //
@@ -170,10 +109,10 @@ SdMmcDcBlockIoReset (
   //
   // Check media presence for removable media
   //
-  Status = CheckMediaPresence (Device);
-  if (Status == EFI_NO_MEDIA) {
-    DEBUG ((DEBUG_INFO, "SdMmcPciGli: Reset: No media present\n"));
-    return EFI_SUCCESS;  // Reset succeeded, but no media
+  Status = SdMmcPciGliDetectMedia (Device);
+  if ((Status == EFI_NO_MEDIA) || (Status == EFI_MEDIA_CHANGED)) {
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: Reset: media not ready (%r)\n", Status));
+    return EFI_SUCCESS;  // Reset succeeded, but no media or media just changed
   }
 
   //
@@ -220,7 +159,7 @@ SdMmcDcBlockIoReadBlocks (
   //
   // Check media presence (for removable media like SD cards)
   //
-  Status = CheckMediaPresence (Device);
+  Status = SdMmcPciGliDetectMedia (Device);
   if (Status == EFI_MEDIA_CHANGED) {
     return EFI_MEDIA_CHANGED;
   }
@@ -309,7 +248,7 @@ SdMmcDcBlockIoWriteBlocks (
   //
   // Check media presence (for removable media like SD cards)
   //
-  Status = CheckMediaPresence (Device);
+  Status = SdMmcPciGliDetectMedia (Device);
   if (Status == EFI_MEDIA_CHANGED) {
     return EFI_MEDIA_CHANGED;
   }

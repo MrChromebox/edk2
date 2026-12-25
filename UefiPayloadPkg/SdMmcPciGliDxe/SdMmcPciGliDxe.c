@@ -25,6 +25,81 @@ EFI_DRIVER_BINDING_PROTOCOL gSdMmcPciGliDriverBinding = {
 };
 
 /**
+  Detect SD media changes and reinitialize a newly inserted card.
+
+  Shared by the poll timer and BlockIo so either path can observe insert
+  or removal without leaving stale RCA, capacity, or bus state.
+
+  @param[in] Device  Device context
+
+  @retval EFI_SUCCESS        Media is present and unchanged
+  @retval EFI_NO_MEDIA       No media in the slot
+  @retval EFI_MEDIA_CHANGED  Media was inserted or removed
+**/
+EFI_STATUS
+SdMmcPciGliDetectMedia (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      PresentState;
+  BOOLEAN     CurrentPresent;
+  BOOLEAN     PreviousPresent;
+
+  if (Device->IsEMMC) {
+    return EFI_SUCCESS;
+  }
+
+  PresentState    = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+  CurrentPresent  = (PresentState & SDHCI_CARD_PRESENT) != 0;
+  PreviousPresent = Device->BlockIoMedia.MediaPresent;
+
+  if (CurrentPresent != PreviousPresent) {
+    Device->BlockIoMedia.MediaPresent = CurrentPresent;
+    Device->BlockIoMedia.MediaId++;
+
+    if (CurrentPresent) {
+      DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card inserted! MediaId=%d\n", Device->BlockIoMedia.MediaId));
+
+      SdhciReset (Device, SDHCI_RESET_ALL);
+      gBS->Stall (10000);
+
+      Status = SdhciInit (Device);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SdhciInit failed during hot-plug: %r\n", Status));
+        Device->BlockIoMedia.MediaPresent = FALSE;
+        Device->TotalBlocks               = 0;
+        Device->BlockIoMedia.LastBlock    = 0;
+      } else {
+        Status = SdStartup (Device);
+        if (!EFI_ERROR (Status)) {
+          Device->BlockIoMedia.BlockSize = Device->BlockSize;
+          Device->BlockIoMedia.LastBlock = Device->TotalBlocks > 0 ? Device->TotalBlocks - 1 : 0;
+          DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card initialized: %lld blocks\n", Device->TotalBlocks));
+        } else {
+          DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SD card initialization failed: %r\n", Status));
+          Device->BlockIoMedia.MediaPresent = FALSE;
+          Device->TotalBlocks               = 0;
+          Device->BlockIoMedia.LastBlock    = 0;
+        }
+      }
+    } else {
+      DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card removed! MediaId=%d\n", Device->BlockIoMedia.MediaId));
+      Device->TotalBlocks            = 0;
+      Device->BlockIoMedia.LastBlock = 0;
+    }
+
+    return EFI_MEDIA_CHANGED;
+  }
+
+  if (!CurrentPresent) {
+    return EFI_NO_MEDIA;
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
   Timer callback to check for SD card insertion/removal.
 
   @param[in] Event    The timer event
@@ -39,71 +114,11 @@ MediaChangeTimerCallback (
   )
 {
   SD_MMC_CB_DEVICE  *Device;
-  UINT32            PresentState;
-  BOOLEAN           CurrentPresent;
-  BOOLEAN           PreviousPresent;
+  EFI_STATUS        Status;
 
   Device = (SD_MMC_CB_DEVICE *)Context;
-
-  //
-  // Only check for removable media (SD cards)
-  //
-  if (Device->IsEMMC) {
-    return;
-  }
-
-  //
-  // Check if card is present
-  //
-  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-  CurrentPresent = (PresentState & SDHCI_CARD_PRESENT) != 0;
-  PreviousPresent = Device->BlockIoMedia.MediaPresent;
-
-  //
-  // If media state changed, update and trigger reconnection
-  //
-  if (CurrentPresent != PreviousPresent) {
-    Device->BlockIoMedia.MediaPresent = CurrentPresent;
-    Device->BlockIoMedia.MediaId++;
-
-    if (CurrentPresent) {
-      DEBUG ((DEBUG_INFO, "SdMmcCb: SD card inserted! MediaId=%d\n", Device->BlockIoMedia.MediaId));
-
-      //
-      // Re-initialize the SD card to get its capacity and parameters
-      // First, reset the controller to clear any stale state from previous card
-      //
-      SdhciReset (Device, SDHCI_RESET_ALL);
-      gBS->Stall (10000);  // 10ms for reset to complete
-
-      // Re-initialize the controller for the new card
-      EFI_STATUS Status = SdhciInit (Device);
-      if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "SdMmcCb: SdhciInit failed during hot-plug: %r\n", Status));
-        Device->BlockIoMedia.MediaPresent = FALSE;
-        Device->BlockIoMedia.LastBlock = 0;
-      } else {
-        // Now initialize the card
-        Status = SdStartup (Device);
-        if (!EFI_ERROR (Status)) {
-          // Update BlockIo media with new card's capacity
-          Device->BlockIoMedia.BlockSize = Device->BlockSize;
-          Device->BlockIoMedia.LastBlock = Device->TotalBlocks > 0 ? Device->TotalBlocks - 1 : 0;
-          DEBUG ((DEBUG_INFO, "SdMmcCb: SD card initialized: %lld blocks\n", Device->TotalBlocks));
-        } else {
-          DEBUG ((DEBUG_ERROR, "SdMmcCb: SD card initialization failed: %r\n", Status));
-          // Set media as not present if init fails
-          Device->BlockIoMedia.MediaPresent = FALSE;
-          Device->BlockIoMedia.LastBlock = 0;
-        }
-      }
-    } else {
-      DEBUG ((DEBUG_INFO, "SdMmcCb: SD card removed! MediaId=%d\n", Device->BlockIoMedia.MediaId));
-      // Reset capacity when card is removed
-      Device->TotalBlocks = 0;
-      Device->BlockIoMedia.LastBlock = 0;
-    }
-
+  Status = SdMmcPciGliDetectMedia (Device);
+  if (Status == EFI_MEDIA_CHANGED) {
     //
     // Reinstall BlockIo protocol to trigger BDS reconnection
     // This makes the boot menu refresh automatically

@@ -478,6 +478,11 @@ SdMmcPciGliDriverBindingStop (
   IN  EFI_HANDLE                   *ChildHandleBuffer
   );
 
+EFI_STATUS
+SdMmcPciGliDetectMedia (
+  IN SD_MMC_CB_DEVICE  *Device
+  );
+
 // From SdMmcPciGliSdhci.c
 EFI_STATUS
 SdhciReset (
