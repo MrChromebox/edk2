@@ -407,6 +407,7 @@ SdhciSendCommand (
       if (IntStatus & SDHCI_INT_ADMA_ERROR) DEBUG ((DEBUG_ERROR, "ADMA_ERROR "));
       DEBUG ((DEBUG_ERROR, ")\n"));
       SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+      SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
       if (DataMapped) {
         SdhciUnmapData (Device);
       }
@@ -460,6 +461,8 @@ SdhciSendCommand (
   }
 
   DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Command timeout!\n"));
+  SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+  SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
   if (DataMapped) {
     SdhciUnmapData (Device);
   }
@@ -769,6 +772,7 @@ SdhciCompleteAdma (
 
   if (Retry == 0) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: ADMA data timeout\n"));
+    SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
     return EFI_TIMEOUT;
   }
 
@@ -777,8 +781,7 @@ SdhciCompleteAdma (
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: ADMA transfer error: IntStatus=0x%08x, AdmaError=0x%08x\n",
             IntStatus, AdmaError));
 
-    // Reset data line
-    SdhciReset (Device, SDHCI_RESET_DATA);
+    SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
     return EFI_DEVICE_ERROR;
   }
 
