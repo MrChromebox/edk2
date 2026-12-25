@@ -69,6 +69,80 @@ CheckMediaPresence (
   return EFI_SUCCESS;
 }
 
+//
+// SDHCI BLOCK_COUNT is 16 bits. 65536 wraps to 0.
+//
+#define SDHCI_MAX_BLOCK_COUNT  65535
+
+/**
+  Transfer one or more blocks, splitting at the SDHCI block-count limit.
+
+  @param[in]     Device      Device context
+  @param[in]     Lba         Starting logical block address
+  @param[in]     BlockCount  Number of blocks to transfer
+  @param[in,out] Buffer      Data buffer
+  @param[in]     IsRead      TRUE to read, FALSE to write
+
+  @retval EFI_SUCCESS       Transfer completed
+  @retval other             Transfer failed
+**/
+STATIC
+EFI_STATUS
+TransferBlocks (
+  IN     SD_MMC_CB_DEVICE  *Device,
+  IN     EFI_LBA           Lba,
+  IN     UINT32            BlockCount,
+  IN OUT VOID              *Buffer,
+  IN     BOOLEAN           IsRead
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Response[4];
+  UINT32      ChunkCount;
+  UINT32      CmdArg;
+  UINT32      Cmd;
+  UINT8       *BufferPtr;
+
+  BufferPtr = (UINT8 *)Buffer;
+
+  while (BlockCount > 0) {
+    ChunkCount = (BlockCount > SDHCI_MAX_BLOCK_COUNT) ? SDHCI_MAX_BLOCK_COUNT : BlockCount;
+
+    if (Device->HighCapacity) {
+      CmdArg = (UINT32)Lba;
+    } else {
+      CmdArg = (UINT32)(Lba * Device->BlockSize);
+    }
+
+    if (ChunkCount == 1) {
+      Cmd = IsRead ? MMC_CMD_READ_SINGLE_BLOCK : MMC_CMD_WRITE_SINGLE_BLOCK;
+    } else {
+      Cmd = IsRead ? MMC_CMD_READ_MULTIPLE_BLOCK : MMC_CMD_WRITE_MULTIPLE_BLOCK;
+    }
+
+    Status = SdhciSendCommand (
+               Device,
+               Cmd,
+               CmdArg,
+               MMC_RSP_R1,
+               Response,
+               BufferPtr,
+               Device->BlockSize,
+               ChunkCount,
+               IsRead
+               );
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Lba        += ChunkCount;
+    BufferPtr  += (UINTN)ChunkCount * Device->BlockSize;
+    BlockCount -= ChunkCount;
+  }
+
+  return EFI_SUCCESS;
+}
+
 /**
   Reset the block device.
 
@@ -138,7 +212,6 @@ SdMmcDcBlockIoReadBlocks (
   SD_MMC_CB_DEVICE  *Device;
   EFI_STATUS        Status;
   UINT32            BlockCount;
-  UINT32            Response[4];
 
   Device = SD_MMC_CB_DEVICE_FROM_BLOCK_IO (This);
 
@@ -189,47 +262,7 @@ SdMmcDcBlockIoReadBlocks (
             Lba, BlockCount, BufferSize));
   }
 
-  //
-  // Calculate command argument based on addressing mode
-  // High capacity: block addressing (LBA)
-  // Low capacity: byte addressing (LBA * block size)
-  //
-  UINT32 CmdArg;
-  if (Device->HighCapacity) {
-    CmdArg = (UINT32)Lba;
-  } else {
-    CmdArg = (UINT32)(Lba * Device->BlockSize);
-  }
-
-  //
-  // Use CMD17 (single block) or CMD18 (multiple blocks)
-  //
-  if (BlockCount == 1) {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_READ_SINGLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               1,
-               TRUE
-               );
-  } else {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_READ_MULTIPLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               BlockCount,
-               TRUE
-               );
-  }
-
+  Status = TransferBlocks (Device, Lba, BlockCount, Buffer, TRUE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Read failed: %r\n", Status));
     return EFI_DEVICE_ERROR;
@@ -270,7 +303,6 @@ SdMmcDcBlockIoWriteBlocks (
   SD_MMC_CB_DEVICE  *Device;
   EFI_STATUS        Status;
   UINT32            BlockCount;
-  UINT32            Response[4];
 
   Device = SD_MMC_CB_DEVICE_FROM_BLOCK_IO (This);
 
@@ -319,47 +351,7 @@ SdMmcDcBlockIoWriteBlocks (
             Lba, BlockCount, BufferSize));
   }
 
-  //
-  // Calculate command argument based on addressing mode
-  // High capacity: block addressing (LBA)
-  // Low capacity: byte addressing (LBA * block size)
-  //
-  UINT32 CmdArg;
-  if (Device->HighCapacity) {
-    CmdArg = (UINT32)Lba;
-  } else {
-    CmdArg = (UINT32)(Lba * Device->BlockSize);
-  }
-
-  //
-  // Use CMD24 (single block) or CMD25 (multiple blocks)
-  //
-  if (BlockCount == 1) {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_WRITE_SINGLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               1,
-               FALSE
-               );
-  } else {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_WRITE_MULTIPLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               BlockCount,
-               FALSE
-               );
-  }
-
+  Status = TransferBlocks (Device, Lba, BlockCount, Buffer, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Write failed: %r\n", Status));
     return EFI_DEVICE_ERROR;
