@@ -93,6 +93,7 @@ SdStartup (
   CONST CHAR8 *ModeName;
   UINT32      SwitchArg;
   BOOLEAN     TuningSuccess;
+  BOOLEAN     HighSpeedReady;
   UINT32      i;
   UINT32      Timeout;
   UINT32      IntStatus;
@@ -260,7 +261,11 @@ SdStartup (
       }
 
       // Restart SD clock
-      SdhciSetClock (Device, 400000);  // Restart at 400 KHz
+      Status = SdhciSetClock (Device, 400000);  // Restart at 400 KHz
+      if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to restart 400 kHz clock: %r\n", Status));
+        return Status;
+      }
 
       // Poll for DAT[3:0] to go high (card signals voltage switch complete)
       DatTimeout = 100000;  // 100ms timeout
@@ -410,6 +415,10 @@ SdStartup (
   if (SwitchStatus == NULL) {
     DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to allocate SwitchStatus buffer\n"));
     Status = SdhciSetClock (Device, 25000000);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
     goto SkipHighSpeed;
   }
 
@@ -449,6 +458,10 @@ SdStartup (
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: Card refused High Speed switch (status=0x%x)\n",
                 SwitchStatus[16] & 0x0F));
         Status = SdhciSetClock (Device, 25000000);
+        if (EFI_ERROR (Status)) {
+          FreeAlignedPages (SwitchStatus, EFI_SIZE_TO_PAGES (64));
+          return Status;
+        }
       } else if (!EFI_ERROR (Status)) {
         // Disable clock before changing timing (required by SDHCI spec)
         SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
@@ -459,8 +472,17 @@ SdStartup (
         SdhciWriteb (Device, SDHCI_HOST_CONTROL, HostControl);
 
         // Increase clock to 50 MHz
+        HighSpeedReady = FALSE;
         Status = SdhciSetClock (Device, 50000000);
-        if (!EFI_ERROR (Status)) {
+        if (EFI_ERROR (Status)) {
+          DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set 50 MHz clock: %r\n", Status));
+          Status = SdhciSetClock (Device, 25000000);
+          if (EFI_ERROR (Status)) {
+            FreeAlignedPages (SwitchStatus, EFI_SIZE_TO_PAGES (64));
+            return Status;
+          }
+        } else {
+          HighSpeedReady = TRUE;
           DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switched to High Speed @ 50 MHz!\n"));
         }
 
@@ -468,7 +490,7 @@ SdStartup (
         // Try to upgrade to UHS-I modes if 1.8V signaling is enabled
         //
         HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
-        if (HostControl2 & SDHCI_CTRL_180V_SIGNALING_ENABLE) {
+        if (HighSpeedReady && (HostControl2 & SDHCI_CTRL_180V_SIGNALING_ENABLE)) {
           DEBUG ((DEBUG_INFO, "SdMmcPciGli: 1.8V signaling enabled, attempting UHS-I mode upgrade...\n"));
 
           // Try SDR104 first (fastest), then SDR50
@@ -624,13 +646,32 @@ SdStartup (
                       SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
 
                       // Set SDR50 clock (100 MHz) - SdhciSetClock will program PLL
-                      SdhciSetClock (Device, 100000000);
-
-                      DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switched to SDR50 @ 100 MHz\n"));
+                      Status = SdhciSetClock (Device, 100000000);
+                      if (EFI_ERROR (Status)) {
+                        DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set SDR50 clock: %r\n", Status));
+                        HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+                        HostControl2 &= ~SDHCI_CTRL_UHS_MASK;
+                        SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+                        Status = SdhciSetClock (Device, 50000000);
+                        if (EFI_ERROR (Status)) {
+                          FreeAlignedPages (SwitchStatus, EFI_SIZE_TO_PAGES (64));
+                          return Status;
+                        }
+                      } else {
+                        DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switched to SDR50 @ 100 MHz\n"));
+                      }
                     }
                   }
                 } else {
                   DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set %d MHz clock\n", TargetClock / 1000000));
+                  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+                  HostControl2 &= ~SDHCI_CTRL_UHS_MASK;
+                  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+                  Status = SdhciSetClock (Device, 50000000);
+                  if (EFI_ERROR (Status)) {
+                    FreeAlignedPages (SwitchStatus, EFI_SIZE_TO_PAGES (64));
+                    return Status;
+                  }
                 }
               } else {
                 DEBUG ((DEBUG_WARN, "SdMmcPciGli: CMD6 switch to %a failed: %r\n", ModeName, Status));
@@ -647,12 +688,20 @@ SdStartup (
     else {  // HS not supported
       DEBUG ((DEBUG_INFO, "SdMmcPciGli: High Speed not supported, staying at 25 MHz\n"));
       Status = SdhciSetClock (Device, 25000000);
+      if (EFI_ERROR (Status)) {
+        FreeAlignedPages (SwitchStatus, EFI_SIZE_TO_PAGES (64));
+        return Status;
+      }
     }
   } // Close if (!EFI_ERROR (Status)) from line 304 (CMD6 mode 0 for HS)
   else {
     // CMD6 failed, stay at default speed
     DEBUG ((DEBUG_WARN, "SdMmcPciGli: CMD6 failed, staying at default speed\n"));
     Status = SdhciSetClock (Device, 25000000);
+    if (EFI_ERROR (Status)) {
+      FreeAlignedPages (SwitchStatus, EFI_SIZE_TO_PAGES (64));
+      return Status;
+    }
   }
 
   // Free the aligned buffer

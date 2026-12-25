@@ -384,7 +384,9 @@ FallbackToHS:
     // Commands need a running clock. Stay at 400 kHz until the card is in HS.
     Status = SdhciSetClock (Device, 400000);
     if (EFI_ERROR (Status)) {
-      DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to set 400 kHz for HS fallback: %r\n", Status));
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to set 400 kHz for HS fallback: %r\n", Status));
+      FreePool (ExtCsd);
+      return Status;
     }
 
     SwitchArg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
@@ -405,9 +407,13 @@ FallbackToHS:
 
       // Set clock to 52 MHz
       Status = SdhciSetClock (Device, 52000000);
-      if (!EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switched to HS mode @ 52 MHz, 8-bit!\n"));
+      if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to set 52 MHz HS clock: %r\n", Status));
+        FreePool (ExtCsd);
+        return Status;
       }
+
+      DEBUG ((DEBUG_INFO, "SdMmcPciGli: Switched to HS mode @ 52 MHz, 8-bit!\n"));
     }
   }
 
