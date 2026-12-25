@@ -10,7 +10,9 @@
 
 /**
   Lock or unlock Genesys Logic vendor configuration registers.
-  Equivalent to Linux's gl9750_wt_on() / gl9750_wt_off().
+
+  GL9750 uses BAR MMIO at 0x800, matching Linux gl9750_wt_on/off().
+  GL9755 uses PCI config space at 0x800.
 
   @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
   @param[in] Lock    TRUE to lock, FALSE to unlock.
@@ -28,21 +30,30 @@ GliVendorConfigLockUnlock (
   EFI_STATUS  Status;
   UINT32      Value;
 
-  Status = Device->PciIo->Pci.Read (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                GLI_CFG,
-                                1,
-                                &Value
-                                );
-  if (EFI_ERROR (Status)) {
-    return Status;
+  if (Device->IsGL9750) {
+    Value = SdhciReadl (Device, GLI_CFG);
+  } else {
+    Status = Device->PciIo->Pci.Read (
+                                  Device->PciIo,
+                                  EfiPciIoWidthUint32,
+                                  GLI_CFG,
+                                  1,
+                                  &Value
+                                  );
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
   }
 
   if (Lock) {
     Value &= ~GLI_CFG_EN;  // Clear CFG_EN to lock
   } else {
     Value |= GLI_CFG_EN;   // Set CFG_EN to unlock
+  }
+
+  if (Device->IsGL9750) {
+    SdhciWritel (Device, GLI_CFG, Value);
+    return EFI_SUCCESS;
   }
 
   Status = Device->PciIo->Pci.Write (
@@ -177,71 +188,66 @@ Gl975xInit (
 
   //
   // Step 3: Configure CFG2 (ASPM L0s/L1 settings)
-  // Each GL variant uses a different register offset
+  // GL9750 CFG2 is BAR MMIO; GL9755 CFG2 is PCI config space.
   //
-  if (Device->IsGL9755) {
-    Cfg2Reg = GL9755_CFG2;
-  } else if (Device->IsGL9750) {
-    Cfg2Reg = GL9750_CFG2;
-  }
+  if (Device->IsGL9750) {
+    Value = SdhciReadl (Device, GL9750_CFG2);
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL9750 CFG2 before = 0x%08X\n", Value));
 
-  Status = Device->PciIo->Pci.Read (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                Cfg2Reg,
-                                1,
-                                &Value
-                                );
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read CFG2: %r\n", Status));
-    return Status;
-  }
-
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 (0x%03X) before = 0x%08X\n", Cfg2Reg, Value));
-
-  // Disable L0s support (all GL variants)
-  if (Device->IsGL9755) {
-    Value &= ~GL9755_CFG2_L0S_SUPPORT;  // Bit 6 for GL9755
-  } else if (Device->IsGL9750) {
-    Value &= ~GL9750_CFG2_L0S_SUPPORT;  // Bit 6 for GL9750
-  }
-
-  // Configure L1 latency
-  if (Device->IsGL9755) {
-    // GL9755: Set L1 exit latency to 64us (different format: two bit fields)
-    Value &= ~GL9755_CFG2_L1_LAT_MASK;
-    Value |= GL9755_CFG2_L1_LAT_64US;
-  } else {
-    // GL9750: L1 delay is bits [28:24], value 0x1F
+    Value &= ~GL9750_CFG2_L0S_SUPPORT;
     Value &= ~GL9750_CFG2_L1DLY_MASK;
     Value |= (GL9750_CFG2_L1DLY_VALUE << GL9750_CFG2_L1DLY_SHIFT);
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL9750 CFG2 target = 0x%08X\n", Value));
+    SdhciWritel (Device, GL9750_CFG2, Value);
+    Value = SdhciReadl (Device, GL9750_CFG2);
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL9750 CFG2 after  = 0x%08X\n", Value));
+  } else if (Device->IsGL9755) {
+    Cfg2Reg = GL9755_CFG2;
+    Status  = Device->PciIo->Pci.Read (
+                                   Device->PciIo,
+                                   EfiPciIoWidthUint32,
+                                   Cfg2Reg,
+                                   1,
+                                   &Value
+                                   );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read CFG2: %r\n", Status));
+      return Status;
+    }
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 (0x%03X) before = 0x%08X\n", Cfg2Reg, Value));
+
+    Value &= ~GL9755_CFG2_L0S_SUPPORT;
+    Value &= ~GL9755_CFG2_L1_LAT_MASK;
+    Value |= GL9755_CFG2_L1_LAT_64US;
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 target = 0x%08X\n", Value));
+
+    Status = Device->PciIo->Pci.Write (
+                                  Device->PciIo,
+                                  EfiPciIoWidthUint32,
+                                  Cfg2Reg,
+                                  1,
+                                  &Value
+                                  );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write CFG2: %r\n", Status));
+      return Status;
+    }
+
+    Device->PciIo->Flush (Device->PciIo);
+
+    Status = Device->PciIo->Pci.Read (
+                                  Device->PciIo,
+                                  EfiPciIoWidthUint32,
+                                  Cfg2Reg,
+                                  1,
+                                  &Value
+                                  );
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 after  = 0x%08X\n", Value));
   }
-
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 target = 0x%08X\n", Value));
-
-  Status = Device->PciIo->Pci.Write (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                Cfg2Reg,
-                                1,
-                                &Value
-                                );
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write CFG2: %r\n", Status));
-    return Status;
-  }
-  Device->PciIo->Flush (Device->PciIo);
-
-  // Read back to verify
-  Status = Device->PciIo->Pci.Read (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                Cfg2Reg,
-                                1,
-                                &Value
-                                );
-
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 after  = 0x%08X\n", Value));
 
   //
   // GL9750: clear R_OSRC_LMT to avoid DMA write corruption (Linux gli_set_9750).

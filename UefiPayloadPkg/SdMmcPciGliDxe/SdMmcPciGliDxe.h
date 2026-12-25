@@ -168,6 +168,7 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 //
 
 // Common GL vendor config control (GL9750/GL9755)
+// GL9750 accesses 0x800/0x848 through BAR MMIO; GL9755 uses PCI config.
 #define GLI_CFG                     0x800  // Vendor config lock/unlock
 #define  GLI_CFG_EN                 BIT0   // Enable vendor config writes
 
