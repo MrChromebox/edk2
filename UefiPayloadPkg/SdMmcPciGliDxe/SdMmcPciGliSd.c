@@ -52,20 +52,118 @@ SdSendAppCmd (
   return EFI_SUCCESS;
 }
 
+#define SD_UHS_VOLTAGE_RETRIES  3
+
+/**
+  Switch an SD card from 3.3V to 1.8V signaling.
+
+  After CMD11 the card must complete the switch or be power-cycled.
+  GL9750/GL9755 need 100ms after the host 1.8V bit before the card is
+  reliable, matching Linux sdhci_gli_voltage_switch().
+
+  @param[in] Device  Device context
+
+  @retval EFI_SUCCESS    Voltage switch completed
+  @retval EFI_NOT_READY  Switch failed; caller must power-cycle the card
+  @retval other          Command or clock failure
+**/
+STATIC
+EFI_STATUS
+SdSwitchVoltage (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Response[4];
+  UINT32      PresentState;
+  UINT16      HostControl2;
+  UINT32      DatTimeout;
+  UINT32      DatLines;
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: Attempting voltage switch to 1.8V for UHS-I...\n"));
+
+  Status = SdhciSendCommand (Device, SD_VOLTAGE_SWITCH, 0, MMC_RSP_R1, Response, NULL, 0, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: CMD11 failed: %r, continuing without UHS\n", Status));
+    return EFI_SUCCESS;
+  }
+
+  Status = SdhciSetClock (Device, 0);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to stop clock for voltage switch: %r\n", Status));
+    return Status;
+  }
+
+  gBS->Stall (10000);
+
+  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+  if (((PresentState >> 20) & 0xF) != 0) {
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: Voltage switch failed - DAT lines not 0 (PresentState=0x%08x)\n", PresentState));
+    return EFI_NOT_READY;
+  }
+
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 |= SDHCI_CTRL_180V_SIGNALING_ENABLE;
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+  gBS->Stall (100000);
+
+  HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  if (!(HostControl2 & SDHCI_CTRL_180V_SIGNALING_ENABLE)) {
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: 1.8V signaling bit not set\n"));
+    return EFI_NOT_READY;
+  }
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: Voltage switched to 1.8V successfully\n"));
+
+  Status = SdhciSetClock (Device, 400000);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to restart 400 kHz clock: %r\n", Status));
+    return Status;
+  }
+
+  DatTimeout = 100000;
+  DatLines   = 0;
+  while (DatTimeout > 0) {
+    PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+    DatLines     = (PresentState >> 20) & 0xF;
+    if (DatLines == 0xF) {
+      break;
+    }
+
+    gBS->Stall (1000);
+    DatTimeout -= 1000;
+  }
+
+  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Voltage switch: DAT[3:0] went high in %d ms\n",
+          (100000 - DatTimeout) / 1000));
+
+  if (DatLines != 0xF) {
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: Voltage switch validation failed - DAT[3:0]=0x%x (expected 0xF)\n", DatLines));
+    return EFI_NOT_READY;
+  }
+
+  return EFI_SUCCESS;
+}
+
 /**
   Initialize SD card.
 
   Based on SD Physical Layer Simplified Specification and Depthcharge's sd.c
 
-  @param[in] Device  Device context
+  @param[in] Device      Device context
+  @param[in] Request18V  TRUE to request UHS-I 1.8V signaling
 
   @retval EFI_SUCCESS           SD card initialized successfully
   @retval EFI_DEVICE_ERROR      SD card initialization failed
   @retval EFI_NOT_FOUND         No SD card present
+  @retval EFI_NOT_READY         1.8V switch failed; card needs a power cycle
 **/
+STATIC
 EFI_STATUS
-SdStartup (
-  IN SD_MMC_CB_DEVICE  *Device
+SdInitCard (
+  IN SD_MMC_CB_DEVICE  *Device,
+  IN BOOLEAN           Request18V
   )
 {
   EFI_STATUS  Status;
@@ -79,8 +177,6 @@ SdStartup (
   BOOLEAN     CardSupports1_8V;
   UINT32      Caps1;
   BOOLEAN     ControllerSupportsUHS;
-  UINT32      DatTimeout;
-  UINT32      DatLines;
   UINT8       CsdStructure;
   UINT32      ReadBlLen;
   UINT32      CSize;
@@ -177,8 +273,12 @@ SdStartup (
 
   Retry = 100;
   while (Retry > 0) {
-    // Send ACMD41 with HCS (High Capacity Support), S18R (1.8V request), and voltage range
-    Arg = SD_OCR_HCS | SD_OCR_S18R | SD_OCR_VDD_32_33 | 0x00FF8000;  // 2.7-3.6V range + 1.8V switching
+    // Send ACMD41 with HCS (High Capacity Support) and voltage range.
+    // S18R is omitted after repeated 1.8V switch failures so the card stays at 3.3V.
+    Arg = SD_OCR_HCS | SD_OCR_VDD_32_33 | 0x00FF8000;  // 2.7-3.6V range
+    if (Request18V) {
+      Arg |= SD_OCR_S18R;
+    }
 
     Status = SdSendAppCmd (Device, SD_ACMD_SEND_OP_COND, Arg, MMC_RSP_R3, Response);
     if (EFI_ERROR (Status)) {
@@ -212,7 +312,7 @@ SdStartup (
   // Must be done early, before CMD2/CMD3
   //
   // Check voltage switch support
-  CardSupports1_8V = (Ocr & SD_OCR_S18R) != 0;
+  CardSupports1_8V = Request18V && ((Ocr & SD_OCR_S18R) != 0);
   Caps1 = SdhciReadl (Device, SDHCI_CAPABILITIES_1);
   ControllerSupportsUHS = ((Caps1 & (SDHCI_SUPPORT_SDR50 | SDHCI_SUPPORT_SDR104 | SDHCI_SUPPORT_DDR50)) != 0);
 
@@ -223,73 +323,9 @@ SdStartup (
           Device->IsGL9750 ? 1 : 0));
 
   if (CardSupports1_8V && ControllerSupportsUHS) {
-    // GL9750 voltage switch may fail on some boards (board lacks 1.8V regulator)
-    // If voltage switch fails and recovery also fails, just skip UHS-I for GL9750
-    // Card will work fine at High Speed (50 MHz) in 3.3V mode
-    DEBUG ((DEBUG_INFO, "SdMmcPciGli: Attempting voltage switch to 1.8V for UHS-I...\n"));
-
-    // Send CMD11
-    Status = SdhciSendCommand (Device, SD_VOLTAGE_SWITCH, 0, MMC_RSP_R1, Response, NULL, 0, 0, FALSE);
+    Status = SdSwitchVoltage (Device);
     if (EFI_ERROR (Status)) {
-      DEBUG ((DEBUG_WARN, "SdMmcPciGli: CMD11 failed: %r, continuing without UHS\n", Status));
-    } else {
-      // Stop SD clock
-      SdhciWritew (Device, SDHCI_CLOCK_CONTROL, 0);
-      gBS->Stall (10000);  // 10ms
-
-      // Check DAT[3:0] lines should be 0
-      PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-      if (((PresentState >> 20) & 0xF) != 0) {
-        DEBUG ((DEBUG_WARN, "SdMmcPciGli: Voltage switch failed - DAT lines not 0 (PresentState=0x%08x)\n", PresentState));
-      } else {
-        // Set 1.8V signaling enable bit
-        HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
-        HostControl2 |= SDHCI_CTRL_180V_SIGNALING_ENABLE;
-        SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
-
-        // GL9750/GL9755 require extended delay for voltage regulator stabilization
-        // Per Linux kernel sdhci-pci-gli.c: Both use sdhci_gli_voltage_switch()
-        // which waits 100ms - "controller requires far longer than 5ms before
-        // the card will actually work reliably"
-        gBS->Stall (100000);
-
-        // Verify bit is set
-        HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
-        if (!(HostControl2 & SDHCI_CTRL_180V_SIGNALING_ENABLE)) {
-          DEBUG ((DEBUG_WARN, "SdMmcPciGli: 1.8V signaling bit not set\n"));
-        } else {
-          DEBUG ((DEBUG_INFO, "SdMmcPciGli: Voltage switched to 1.8V successfully\n"));
-        }
-      }
-
-      // Restart SD clock
-      Status = SdhciSetClock (Device, 400000);  // Restart at 400 KHz
-      if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to restart 400 kHz clock: %r\n", Status));
-        return Status;
-      }
-
-      // Poll for DAT[3:0] to go high (card signals voltage switch complete)
-      DatTimeout = 100000;  // 100ms timeout
-      DatLines = 0;
-      while (DatTimeout > 0) {
-        PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-        DatLines = (PresentState >> 20) & 0xF;
-        if (DatLines == 0xF) {
-          break;  // Success!
-        }
-        gBS->Stall (1000);  // 1ms between polls
-        DatTimeout -= 1000;
-      }
-
-      DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Voltage switch: DAT[3:0] went high in %d ms\n",
-              (100000 - DatTimeout) / 1000));
-
-      if (DatLines != 0xF) {
-        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Voltage switch validation failed - DAT[3:0]=0x%x (expected 0xF)\n", DatLines));
-        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: All GL devices support 1.8V - this indicates a hardware issue\n"));
-        return EFI_DEVICE_ERROR;
-      }
+      return Status;
     }
   }
 
@@ -735,5 +771,50 @@ SkipHighSpeed:
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: Total blocks = %lld\n", Device->TotalBlocks));
 
   return EFI_SUCCESS;
+}
+
+/**
+  Initialize SD card, retrying a failed 1.8V switch after a power cycle.
+
+  Linux mmc_sd_get_cid() retries UHS voltage switch up to 10 times, then
+  drops S18R and continues at 3.3V. After CMD11 the card cannot stay in
+  the half-switched state, so each retry re-runs SdhciInit().
+
+  @param[in] Device  Device context
+
+  @retval EFI_SUCCESS           SD card initialized successfully
+  @retval EFI_DEVICE_ERROR      SD card initialization failed
+  @retval EFI_NOT_FOUND         No SD card present
+**/
+EFI_STATUS
+SdStartup (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Attempt;
+
+  for (Attempt = 0; Attempt < SD_UHS_VOLTAGE_RETRIES; Attempt++) {
+    Status = SdInitCard (Device, TRUE);
+    if (!EFI_ERROR (Status) || (Status == EFI_NOT_FOUND) || (Status != EFI_NOT_READY)) {
+      return Status;
+    }
+
+    DEBUG ((DEBUG_WARN, "SdMmcPciGli: 1.8V switch failed, power-cycling card (attempt %d/%d)\n",
+            Attempt + 1, SD_UHS_VOLTAGE_RETRIES));
+    Status = SdhciInit (Device);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  }
+
+  DEBUG ((DEBUG_WARN, "SdMmcPciGli: 1.8V switch failed after %d attempts, continuing at 3.3V\n",
+          SD_UHS_VOLTAGE_RETRIES));
+  Status = SdhciInit (Device);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  return SdInitCard (Device, FALSE);
 }
 

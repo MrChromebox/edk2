@@ -449,6 +449,7 @@ typedef struct {
 
   // Media change detection for removable media
   EFI_EVENT                   MediaChangeEvent;  // Timer for polling
+  BOOLEAN                     MediaInitFailed;   // Init failed with card still seated
 
   // ADMA support
   SDHCI_ADMA_DESC             *AdmaDescs;

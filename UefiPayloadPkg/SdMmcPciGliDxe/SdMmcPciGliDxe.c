@@ -54,6 +54,19 @@ SdMmcPciGliDetectMedia (
   CurrentPresent  = (PresentState & SDHCI_CARD_PRESENT) != 0;
   PreviousPresent = Device->BlockIoMedia.MediaPresent;
 
+  if (!CurrentPresent) {
+    Device->MediaInitFailed = FALSE;
+  }
+
+  //
+  // A failed init leaves MediaPresent FALSE while the card is still
+  // seated. Treat that as no media until the card is removed, rather
+  // than as a fresh insert on every 100ms poll.
+  //
+  if (CurrentPresent && Device->MediaInitFailed) {
+    return EFI_NO_MEDIA;
+  }
+
   if (CurrentPresent != PreviousPresent) {
     Device->BlockIoMedia.MediaPresent = CurrentPresent;
     Device->BlockIoMedia.MediaId++;
@@ -68,23 +81,27 @@ SdMmcPciGliDetectMedia (
       if (EFI_ERROR (Status)) {
         DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SdhciInit failed during hot-plug: %r\n", Status));
         Device->BlockIoMedia.MediaPresent = FALSE;
+        Device->MediaInitFailed           = TRUE;
         Device->TotalBlocks               = 0;
         Device->BlockIoMedia.LastBlock    = 0;
       } else {
         Status = SdStartup (Device);
         if (!EFI_ERROR (Status)) {
+          Device->MediaInitFailed        = FALSE;
           Device->BlockIoMedia.BlockSize = Device->BlockSize;
           Device->BlockIoMedia.LastBlock = Device->TotalBlocks > 0 ? Device->TotalBlocks - 1 : 0;
           DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card initialized: %lld blocks\n", Device->TotalBlocks));
         } else {
           DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SD card initialization failed: %r\n", Status));
           Device->BlockIoMedia.MediaPresent = FALSE;
+          Device->MediaInitFailed           = TRUE;
           Device->TotalBlocks               = 0;
           Device->BlockIoMedia.LastBlock    = 0;
         }
       }
     } else {
       DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card removed! MediaId=%d\n", Device->BlockIoMedia.MediaId));
+      Device->MediaInitFailed        = FALSE;
       Device->TotalBlocks            = 0;
       Device->BlockIoMedia.LastBlock = 0;
     }
@@ -486,6 +503,7 @@ SdMmcPciGliDriverBindingStart (
       if (Status == EFI_NOT_FOUND) {
         DEBUG ((DEBUG_INFO, "SdMmcPciGli: No SD card present, installing driver for hot-plug support\n"));
       } else {
+        Device->MediaInitFailed = TRUE;
         DEBUG ((DEBUG_WARN, "SdMmcPciGli: SD card initialization failed: %r, waiting for hot-plug\n", Status));
       }
     }
