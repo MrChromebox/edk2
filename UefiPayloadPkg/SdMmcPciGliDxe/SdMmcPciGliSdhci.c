@@ -277,9 +277,12 @@ SdhciSendCommand (
   UINT16      TransferMode;
   UINT8       Flags;
   UINT32      InhibitMask;
+  BOOLEAN     DataMapped;
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: CMD%d arg=0x%08x%s\n",
           Cmd, Arg, (DataBuffer != NULL) ? " [DATA]" : ""));
+
+  DataMapped = FALSE;
 
   //
   // Wait for CMD and DAT lines to be ready
@@ -325,6 +328,8 @@ SdhciSendCommand (
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to setup ADMA: %r\n", Status));
       return Status;
     }
+
+    DataMapped = TRUE;
 
     //
     // Set block size and count
@@ -402,6 +407,10 @@ SdhciSendCommand (
       if (IntStatus & SDHCI_INT_ADMA_ERROR) DEBUG ((DEBUG_ERROR, "ADMA_ERROR "));
       DEBUG ((DEBUG_ERROR, ")\n"));
       SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+      if (DataMapped) {
+        SdhciUnmapData (Device);
+      }
+
       return EFI_DEVICE_ERROR;
     }
 
@@ -441,7 +450,9 @@ SdhciSendCommand (
       //
       // ADMA Data Transfer - controller handles everything
       //
-      return SdhciCompleteAdma (Device, 10000);
+      Status = SdhciCompleteAdma (Device, 10000);
+      SdhciUnmapData (Device);
+      return Status;
     }
 
     gBS->Stall (10);
@@ -449,11 +460,65 @@ SdhciSendCommand (
   }
 
   DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Command timeout!\n"));
+  if (DataMapped) {
+    SdhciUnmapData (Device);
+  }
+
   return EFI_TIMEOUT;
 }
 
 /**
-  Setup ADMA descriptor table for data transfer (from Depthcharge)
+  Unmap the current ADMA data buffer, if it is mapped.
+
+  @param[in] Device  Device context
+**/
+VOID
+SdhciUnmapData (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  if ((Device->PciIo != NULL) && (Device->DataMap != NULL)) {
+    Device->PciIo->Unmap (Device->PciIo, Device->DataMap);
+    Device->DataMap = NULL;
+    Device->DataPhy = 0;
+  }
+}
+
+/**
+  Release ADMA descriptor and data mappings.
+
+  @param[in] Device  Device context
+**/
+VOID
+SdhciFreeDmaResources (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  SdhciUnmapData (Device);
+
+  if ((Device->PciIo != NULL) && (Device->AdmaMap != NULL)) {
+    Device->PciIo->Unmap (Device->PciIo, Device->AdmaMap);
+    Device->AdmaMap     = NULL;
+    Device->AdmaDescPhy = 0;
+  }
+
+  if ((Device->PciIo != NULL) && (Device->AdmaDescs != NULL)) {
+    Device->PciIo->FreeBuffer (
+                     Device->PciIo,
+                     Device->AdmaPages,
+                     Device->AdmaDescs
+                     );
+    Device->AdmaDescs     = NULL;
+    Device->AdmaPages     = 0;
+    Device->AdmaDescCount = 0;
+  }
+}
+
+/**
+  Setup ADMA descriptor table for data transfer.
+
+  Maps the caller buffer and descriptor table through PciIo so ADMA32
+  receives a bus address below 4 GB.
 
   @param[in]  Device      Pointer to device context
   @param[in]  DataBuffer  Data buffer address (may be above 4GB)
@@ -471,27 +536,44 @@ SdhciSetupAdma (
   IN BOOLEAN           IsRead
   )
 {
-  UINT32                NeedDescriptors;
-  UINT32                Remaining;
-  UINT32                i;
-  UINT8                 *BufferPtr;
-  UINT16                Attributes;
-  UINT32                DescLength;
-  EFI_PHYSICAL_ADDRESS  DescTableAddr;
-  UINTN                 BufferAddress;
+  EFI_STATUS                     Status;
+  UINT32                         NeedDescriptors;
+  UINT32                         Remaining;
+  UINT32                         i;
+  UINT16                         Attributes;
+  UINT32                         DescLength;
+  UINTN                          TableSize;
+  UINTN                          Bytes;
+  EFI_PHYSICAL_ADDRESS           BufferAddress;
+  EFI_PCI_IO_PROTOCOL_OPERATION  MapOp;
 
   if (TotalBytes == 0) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SdhciSetupAdma: Invalid TotalBytes=0\n"));
     return EFI_INVALID_PARAMETER;
   }
 
-  BufferAddress = (UINTN)DataBuffer;
+  SdhciUnmapData (Device);
 
-  //
-  // ADMA32 can only address 32-bit memory (below 4GB)
-  //
-  if (BufferAddress > 0xFFFFFFFF) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Buffer at 0x%lx is above 4GB, ADMA32 cannot access it\n", BufferAddress));
+  Bytes           = TotalBytes;
+  Device->DataMap = NULL;
+  MapOp           = IsRead ? EfiPciIoOperationBusMasterWrite : EfiPciIoOperationBusMasterRead;
+  Status = Device->PciIo->Map (
+                            Device->PciIo,
+                            MapOp,
+                            DataBuffer,
+                            &Bytes,
+                            &Device->DataPhy,
+                            &Device->DataMap
+                            );
+  if (EFI_ERROR (Status) || (Bytes != TotalBytes)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to map ADMA data buffer: %r\n", Status));
+    SdhciUnmapData (Device);
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  if ((Device->DataPhy + TotalBytes - 1) > 0xFFFFFFFF) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Mapped buffer at 0x%lx is above 4GB, ADMA32 cannot access it\n", Device->DataPhy));
+    SdhciUnmapData (Device);
     return EFI_UNSUPPORTED;
   }
 
@@ -508,29 +590,65 @@ SdhciSetupAdma (
   // This avoids constant reallocation and pool fragmentation
   //
   if (Device->AdmaDescs == NULL || Device->AdmaDescCount < NeedDescriptors) {
-    // Free old allocation if we need to grow
-    if (Device->AdmaDescs != NULL) {
-      FreePool (Device->AdmaDescs);
+    if (Device->AdmaMap != NULL) {
+      Device->PciIo->Unmap (Device->PciIo, Device->AdmaMap);
+      Device->AdmaMap     = NULL;
+      Device->AdmaDescPhy = 0;
     }
 
-    // Allocate with some headroom to avoid frequent reallocations
+    if (Device->AdmaDescs != NULL) {
+      Device->PciIo->FreeBuffer (
+                       Device->PciIo,
+                       Device->AdmaPages,
+                       Device->AdmaDescs
+                       );
+      Device->AdmaDescs = NULL;
+    }
+
     Device->AdmaDescCount = NeedDescriptors + 4;  // Add 4 extra descriptors (~256KB headroom)
-    Device->AdmaDescs = AllocateZeroPool (Device->AdmaDescCount * sizeof (SDHCI_ADMA_DESC));
-    if (Device->AdmaDescs == NULL) {
+    TableSize             = Device->AdmaDescCount * sizeof (SDHCI_ADMA_DESC);
+    Device->AdmaPages     = EFI_SIZE_TO_PAGES (TableSize);
+    Status                = Device->PciIo->AllocateBuffer (
+                                            Device->PciIo,
+                                            AllocateAnyPages,
+                                            EfiBootServicesData,
+                                            Device->AdmaPages,
+                                            (VOID **)&Device->AdmaDescs,
+                                            0
+                                            );
+    if (EFI_ERROR (Status)) {
+      Device->AdmaDescs     = NULL;
       Device->AdmaDescCount = 0;
-      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to allocate %d ADMA descriptors\n", Device->AdmaDescCount));
+      Device->AdmaPages     = 0;
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to allocate ADMA descriptors: %r\n", Status));
+      SdhciUnmapData (Device);
       return EFI_OUT_OF_RESOURCES;
     }
-  } else {
-    // Reuse existing allocation, just zero it
-    ZeroMem (Device->AdmaDescs, NeedDescriptors * sizeof (SDHCI_ADMA_DESC));
+
+    Bytes           = TableSize;
+    Device->AdmaMap = NULL;
+    Status = Device->PciIo->Map (
+                              Device->PciIo,
+                              EfiPciIoOperationBusMasterCommonBuffer,
+                              Device->AdmaDescs,
+                              &Bytes,
+                              &Device->AdmaDescPhy,
+                              &Device->AdmaMap
+                              );
+    if (EFI_ERROR (Status) || (Bytes != TableSize) || ((Device->AdmaDescPhy + TableSize - 1) > 0xFFFFFFFF)) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to map ADMA descriptor table: %r\n", Status));
+      SdhciFreeDmaResources (Device);
+      return EFI_OUT_OF_RESOURCES;
+    }
   }
 
+  ZeroMem (Device->AdmaDescs, NeedDescriptors * sizeof (SDHCI_ADMA_DESC));
+
   //
-  // Build descriptor chain using direct physical addresses
+  // Build descriptor chain from the mapped bus address
   //
-  BufferPtr = (UINT8 *)DataBuffer;
-  Remaining = TotalBytes;
+  BufferAddress = Device->DataPhy;
+  Remaining     = TotalBytes;
 
   for (i = 0; Remaining > 0; i++) {
     if (Remaining < SDHCI_MAX_PER_DESCRIPTOR) {
@@ -538,6 +656,7 @@ SdhciSetupAdma (
     } else {
       DescLength = SDHCI_MAX_PER_DESCRIPTOR;
     }
+
     Remaining -= DescLength;
 
     Attributes = SDHCI_ADMA_VALID | SDHCI_ACT_TRAN;
@@ -546,32 +665,19 @@ SdhciSetupAdma (
     }
 
     Device->AdmaDescs[i].Attributes = Attributes;
-    Device->AdmaDescs[i].Length = (UINT16)(DescLength & 0xFFFF);
-    Device->AdmaDescs[i].Address = (UINT32)(UINTN)BufferPtr;
+    Device->AdmaDescs[i].Length     = (UINT16)(DescLength & 0xFFFF);
+    Device->AdmaDescs[i].Address    = (UINT32)BufferAddress;
 
-    BufferPtr += DescLength;
+    BufferAddress += DescLength;
   }
 
-  //
-  // Write descriptor table address to ADMA registers
-  //
-  DescTableAddr = (EFI_PHYSICAL_ADDRESS)(UINTN)Device->AdmaDescs;
-
-  //
-  // Verify descriptor table is below 4GB (ADMA32 limitation)
-  //
-  if (DescTableAddr > 0xFFFFFFFF) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Descriptor table at 0x%lx is above 4GB!\n", DescTableAddr));
-    return EFI_UNSUPPORTED;
-  }
-
-  SdhciWritel (Device, SDHCI_ADMA_ADDRESS, (UINT32)DescTableAddr);
+  SdhciWritel (Device, SDHCI_ADMA_ADDRESS, (UINT32)Device->AdmaDescPhy);
   if (Device->UseDma64) {
-    SdhciWritel (Device, SDHCI_ADMA_ADDRESS_HI, (UINT32)(DescTableAddr >> 32));
+    SdhciWritel (Device, SDHCI_ADMA_ADDRESS_HI, (UINT32)(Device->AdmaDescPhy >> 32));
   }
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: ADMA setup: %d descriptors, %d bytes, buffer=0x%lx\n",
-          NeedDescriptors, TotalBytes, BufferAddress));
+          NeedDescriptors, TotalBytes, Device->DataPhy));
 
   return EFI_SUCCESS;
 }

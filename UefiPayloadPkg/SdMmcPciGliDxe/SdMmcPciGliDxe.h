@@ -394,6 +394,11 @@ typedef struct {
   SDHCI_ADMA_DESC             *AdmaDescs;
   SDHCI_ADMA64_DESC           *Adma64Descs;
   UINT32                      AdmaDescCount;
+  UINTN                       AdmaPages;
+  VOID                        *AdmaMap;
+  EFI_PHYSICAL_ADDRESS        AdmaDescPhy;
+  VOID                        *DataMap;
+  EFI_PHYSICAL_ADDRESS        DataPhy;
   BOOLEAN                     UseDma64;
 } SD_MMC_CB_DEVICE;
 
@@ -482,6 +487,16 @@ SdhciSetupAdma (
   IN VOID              *DataBuffer,
   IN UINT32            TotalBytes,
   IN BOOLEAN           IsRead
+  );
+
+VOID
+SdhciUnmapData (
+  IN SD_MMC_CB_DEVICE  *Device
+  );
+
+VOID
+SdhciFreeDmaResources (
+  IN SD_MMC_CB_DEVICE  *Device
   );
 
 EFI_STATUS

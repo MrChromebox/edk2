@@ -645,6 +645,7 @@ SdMmcPciGliDriverBindingStart (
 
 Error:
   if (Device != NULL) {
+    SdhciFreeDmaResources (Device);
     FreePool (Device);
   }
 
@@ -773,9 +774,7 @@ SdMmcPciGliDriverBindingStop (
   //
   // Free ADMA descriptors if allocated
   //
-  if (Device->AdmaDescs != NULL) {
-    FreePool (Device->AdmaDescs);
-  }
+  SdhciFreeDmaResources (Device);
   if (Device->Adma64Descs != NULL) {
     FreePool (Device->Adma64Descs);
   }
