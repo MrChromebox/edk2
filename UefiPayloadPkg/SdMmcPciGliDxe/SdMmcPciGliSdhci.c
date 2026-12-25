@@ -41,6 +41,14 @@ SdhciReset (
     Value = SdhciReadb (Device, SDHCI_SOFTWARE_RESET);
     if ((Value & Mask) == 0) {
       DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Reset complete\n"));
+      //
+      // Linux re-applies GL9750 vendor DMA setup after every reset.
+      // RESET_ALL can restore the default R_OSRC_LMT burst limit.
+      //
+      if ((Mask & SDHCI_RESET_ALL) != 0) {
+        Gl9750ClearReadBurstLimit (Device);
+      }
+
       return EFI_SUCCESS;
     }
     gBS->Stall (10);

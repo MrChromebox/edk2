@@ -244,6 +244,17 @@ Gl975xInit (
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 after  = 0x%08X\n", Value));
 
   //
+  // GL9750: clear R_OSRC_LMT to avoid DMA write corruption (Linux gli_set_9750).
+  // Vendor config is still unlocked here.
+  //
+  if (Device->IsGL9750) {
+    Value  = SdhciReadl (Device, GL9750_GM_BURST_SIZE);
+    Value &= ~GL9750_GM_BURST_SIZE_R_OSRC_LMT;
+    SdhciWritel (Device, GL9750_GM_BURST_SIZE, Value);
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9750 R_OSRC_LMT cleared\n"));
+  }
+
+  //
   // Step 4: LOCK vendor config registers
   //
   Status = GliVendorConfigLockUnlock (Device, TRUE);
@@ -596,6 +607,32 @@ Gl9750SetRxInv (
   }
 
   SdhciWritel (Device, GL9750_MISC, MiscValue);
+  GliVendorConfigLockUnlock (Device, TRUE);
+}
+
+/**
+  Clear GL9750 R_OSRC_LMT after a controller reset.
+
+  Linux re-applies this on every GL9750 SDHCI reset because the default
+  burst limit can return and corrupt DMA writes.
+
+  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+**/
+VOID
+Gl9750ClearReadBurstLimit (
+  IN SD_MMC_CB_DEVICE  *Device
+  )
+{
+  UINT32  Burst;
+
+  if (!Device->IsGL9750) {
+    return;
+  }
+
+  GliVendorConfigLockUnlock (Device, FALSE);
+  Burst  = SdhciReadl (Device, GL9750_GM_BURST_SIZE);
+  Burst &= ~GL9750_GM_BURST_SIZE_R_OSRC_LMT;
+  SdhciWritel (Device, GL9750_GM_BURST_SIZE, Burst);
   GliVendorConfigLockUnlock (Device, TRUE);
 }
 

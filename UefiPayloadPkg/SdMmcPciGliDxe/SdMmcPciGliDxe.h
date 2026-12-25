@@ -244,6 +244,9 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 #define  GL9750_TUNING_PARAMETERS_RX_DLY  (BIT0 | BIT1 | BIT2)
 #define  GL9750_TUNING_PARAMETERS_RX_DLY_VALUE  0x1
 
+#define GL9750_GM_BURST_SIZE              0x510
+#define  GL9750_GM_BURST_SIZE_R_OSRC_LMT  (BIT16 | BIT17)
+
 // GL9755 PLL/SSC registers for clock programming (PCI config space)
 #define GL9755_PLL              0x64
 #define  GL9755_PLL_LDIV        0x000003FF  // Bits [9:0]: PLL loop divider
@@ -612,6 +615,11 @@ VOID
 Gl9750SetRxInv (
   IN SD_MMC_CB_DEVICE  *Device,
   IN BOOLEAN           Enable
+  );
+
+VOID
+Gl9750ClearReadBurstLimit (
+  IN SD_MMC_CB_DEVICE  *Device
   );
 
 VOID
