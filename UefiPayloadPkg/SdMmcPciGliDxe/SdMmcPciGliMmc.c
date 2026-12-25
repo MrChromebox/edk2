@@ -102,10 +102,10 @@ MmcStartup (
     return Status;
   }
 
-  // Save CID for DiskInfo protocol
-  // Per SD Host Controller Simplified Spec 3.0 Table 2-12, CID is in Response[0-3]
-  // but we need to skip the first byte and copy 15 bytes for EMMC_CID structure
-  CopyMem (((UINT8 *)&Device->Cid.EmmcCid) + 1, &Response[0], sizeof (EMMC_CID) - 1);
+  //
+  // Save CID for DiskInfo. Response[] is MSW-first; EMMC_CID is CRC-first.
+  //
+  SdhciCopyCidFromR2 (&Device->Cid.EmmcCid, Response);
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: CID = %08x %08x %08x %08x\n",
           Response[0], Response[1], Response[2], Response[3]));

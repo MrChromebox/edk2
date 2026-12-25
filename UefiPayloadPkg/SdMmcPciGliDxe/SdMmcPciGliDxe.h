@@ -517,6 +517,12 @@ SdhciSendCommand (
   IN     BOOLEAN           IsRead         OPTIONAL
   );
 
+VOID
+SdhciCopyCidFromR2 (
+  OUT VOID          *Cid,
+  IN  CONST UINT32  *Response
+  );
+
 EFI_STATUS
 SdhciInit (
   IN SD_MMC_CB_DEVICE  *Device

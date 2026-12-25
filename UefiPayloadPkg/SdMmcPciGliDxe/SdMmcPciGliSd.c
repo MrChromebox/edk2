@@ -301,8 +301,10 @@ SdStartup (
     return Status;
   }
 
-  // Save CID for DiskInfo protocol (SD format, not eMMC format)
-  CopyMem (((UINT8 *)&Device->Cid.SdCid) + 1, &Response[0], sizeof (SD_CID) - 1);
+  //
+  // Save CID for DiskInfo. Response[] is MSW-first; SD_CID is CRC-first.
+  //
+  SdhciCopyCidFromR2 (&Device->Cid.SdCid, Response);
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: CID = %08x %08x %08x %08x\n",
           Response[0], Response[1], Response[2], Response[3]));

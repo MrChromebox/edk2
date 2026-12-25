@@ -473,6 +473,31 @@ SdhciSendCommand (
 }
 
 /**
+  Copy a CMD2 R2 CID into an EDK2 CID structure.
+
+  SdhciSendCommand stores R2 most-significant word first. EMMC_CID and
+  SD_CID start at the CRC byte, matching SDHCI RESP0-first order used by
+  EmmcDxe and SdDxe.
+
+  @param[out] Cid       16-byte CID structure
+  @param[in]  Response  R2 words from SdhciSendCommand
+**/
+VOID
+SdhciCopyCidFromR2 (
+  OUT VOID          *Cid,
+  IN  CONST UINT32  *Response
+  )
+{
+  UINT32  CidWords[4];
+
+  CidWords[0] = Response[3];
+  CidWords[1] = Response[2];
+  CidWords[2] = Response[1];
+  CidWords[3] = Response[0];
+  CopyMem (Cid, CidWords, sizeof (CidWords));
+}
+
+/**
   Unmap the current ADMA data buffer, if it is mapped.
 
   @param[in] Device  Device context
