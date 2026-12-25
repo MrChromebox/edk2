@@ -596,9 +596,10 @@ PlatformRegisterFvBootOption (
   EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
 }
 
-EFI_HANDLE BootManagerEntryNotifyHandle1;
-EFI_HANDLE BootManagerEntryNotifyHandle2;
-EFI_HANDLE BootManagerContinueNotifyHandle;
+EFI_HANDLE  BootManagerEntryNotifyHandle1;
+EFI_HANDLE  BootManagerEntryNotifyHandle2;
+EFI_HANDLE  BootManagerContinueNotifyHandle;
+EFI_EVENT   mBootUiCleanupEvent = NULL;
 
 VOID
 PlatformUnregisterBootManagerEntryNotifyCallback (
@@ -614,16 +615,53 @@ PlatformUnregisterBootManagerEntryNotifyCallback (
                   (VOID **)&SimpleEx
                   );
   if (!EFI_ERROR (Status)) {
-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle1);
-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle2);
-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerContinueNotifyHandle);
+    if (BootManagerEntryNotifyHandle1 != NULL) {
+      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle1);
+      BootManagerEntryNotifyHandle1 = NULL;
+    }
+
+    if (BootManagerEntryNotifyHandle2 != NULL) {
+      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle2);
+      BootManagerEntryNotifyHandle2 = NULL;
+    }
+
+    if (BootManagerContinueNotifyHandle != NULL) {
+      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerContinueNotifyHandle);
+      BootManagerContinueNotifyHandle = NULL;
+    }
+  }
+}
+
+/**
+  Drop boot-time key notifies after the USB/PS2 notify walk has finished.
+
+  UnregisterKeyNotify () from inside the notify callback is unsafe because the
+  keyboard driver is still iterating its notify list.
+**/
+VOID
+EFIAPI
+BootUiCleanupNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  PlatformUnregisterBootManagerEntryNotifyCallback ();
+}
+
+VOID
+SignalBootUiCleanup (
+  VOID
+  )
+{
+  if (mBootUiCleanupEvent != NULL) {
+    gBS->SignalEvent (mBootUiCleanupEvent);
   }
 }
 
 EFI_STATUS
 EFIAPI
 BootManagerContinueNotifyCallback (
-  EFI_KEY_DATA *KeyData
+  EFI_KEY_DATA  *KeyData
   )
 {
   //
@@ -631,6 +669,7 @@ BootManagerContinueNotifyCallback (
   // when entering the Boot Manager Menu.
   //
   BootLogoClearProgress ();
+  SignalBootUiCleanup ();
 
   return EFI_SUCCESS;
 }
@@ -638,7 +677,7 @@ BootManagerContinueNotifyCallback (
 EFI_STATUS
 EFIAPI
 BootManagerEntryNotifyCallback (
-  EFI_KEY_DATA *KeyData
+  EFI_KEY_DATA  *KeyData
   )
 {
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Black;
@@ -648,7 +687,7 @@ BootManagerEntryNotifyCallback (
   // We can't call UnregisterKeyNotify () from this handler,
   // so work around it by only updating the progress message once
   //
-  static UINTN UpdateProgressMessage = 1;
+  static UINTN  UpdateProgressMessage = 1;
 
   Black.Blue = Black.Green = Black.Red = Black.Reserved = 0;
   White.Blue = White.Green = White.Red = White.Reserved = 0xFF;
@@ -664,6 +703,14 @@ BootManagerEntryNotifyCallback (
       );
     UpdateProgressMessage = 0;
   }
+
+  //
+  // BdsWait skips WaitCallback(0) when a hotkey ends the timeout, so the
+  // boot-time notifies would otherwise stay registered into Setup. Leaving
+  // them active lets ENTER clear a GOP strip under the LVGL UI, and a late
+  // notify can redraw "Please Wait" after the menu has painted.
+  //
+  SignalBootUiCleanup ();
 
   return EFI_SUCCESS;
 }
@@ -684,6 +731,19 @@ PlatformRegisterBootManagerEntryNotifyCallback (
                   );
   if (EFI_ERROR (Status)) {
     return;
+  }
+
+  if (mBootUiCleanupEvent == NULL) {
+    Status = gBS->CreateEvent (
+                    EVT_NOTIFY_SIGNAL,
+                    TPL_CALLBACK,
+                    BootUiCleanupNotify,
+                    NULL,
+                    &mBootUiCleanupEvent
+                    );
+    if (EFI_ERROR (Status)) {
+      mBootUiCleanupEvent = NULL;
+    }
   }
 
   KeyData.Key.UnicodeChar         = CHAR_NULL;
