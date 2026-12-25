@@ -1,12 +1,12 @@
 // /** @file
-// Depthcharge-based SD/MMC PCI Host Controller Driver
+// Genesys Logic GL97xx SD/MMC PCI Host Controller Driver
 //
 // Copyright (c) 2025, Matt DeVillier. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 //
 // **/
 
-#string STR_MODULE_ABSTRACT             #language en-US "Depthcharge-based GL97xx SD/MMC PCI Host Controller Driver"
+#string STR_MODULE_ABSTRACT             #language en-US "Genesys Logic GL97xx SD/MMC PCI Host Controller Driver"
 
-#string STR_MODULE_DESCRIPTION          #language en-US "Complete port of Depthcharge's SDHCI driver for GL97xx support"
+#string STR_MODULE_DESCRIPTION          #language en-US "SDHCI driver for GL9750, GL9755, and GL9763E controllers"
 

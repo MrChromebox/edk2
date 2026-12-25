@@ -1,6 +1,6 @@
 /** @file
-  Depthcharge-based SD/MMC PCI Host Controller Driver
-  Main driver entry point and PCI binding logic
+  Genesys Logic GL97xx SD/MMC PCI host controller driver.
+  Driver entry point and PCI binding.
 
   Copyright (c) 2025, Matt DeVillier. All rights reserved.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -14,24 +14,114 @@
 //
 #define PCI_CLASS_SYSTEM_PERIPHERAL  0x08
 #define PCI_SUBCLASS_SD_HOST_CONTROLLER  0x05
-#define PCI_BASE_ADDRESSREG_OFFSET  0x10
 
 EFI_DRIVER_BINDING_PROTOCOL gSdMmcPciGliDriverBinding = {
   SdMmcPciGliDriverBindingSupported,
   SdMmcPciGliDriverBindingStart,
   SdMmcPciGliDriverBindingStop,
-  0x10,
+  0x11,
   NULL,  // ImageHandle - will be set in entry point
   NULL   // DriverBindingHandle - will be set in entry point
 };
 
 /**
+  Detect SD media changes and reinitialize a newly inserted card.
+
+  Shared by the poll timer and BlockIo so either path can observe insert
+  or removal without leaving stale RCA, capacity, or bus state.
+
+  @param[in] Device  Device context
+
+  @retval EFI_SUCCESS        Media is present and unchanged
+  @retval EFI_NO_MEDIA       No media in the slot
+  @retval EFI_MEDIA_CHANGED  Media was inserted or removed
+**/
+EFI_STATUS
+SdMmcPciGliDetectMedia (
+  IN SD_MMC_GLI_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  BOOLEAN     CurrentPresent;
+  BOOLEAN     PreviousPresent;
+
+  if (Device->IsEMMC) {
+    return EFI_SUCCESS;
+  }
+
+  CurrentPresent  = SdCardIsPresent (Device);
+  PreviousPresent = Device->BlockIoMedia.MediaPresent;
+
+  if (!CurrentPresent) {
+    Device->MediaInitFailed = FALSE;
+  }
+
+  //
+  // A failed init leaves MediaPresent FALSE while the card is still
+  // seated. Treat that as no media until the card is removed, rather
+  // than as a fresh insert on every 100ms poll.
+  //
+  if (CurrentPresent && Device->MediaInitFailed) {
+    return EFI_NO_MEDIA;
+  }
+
+  if (CurrentPresent != PreviousPresent) {
+    Device->BlockIoMedia.MediaPresent = CurrentPresent;
+    Device->BlockIoMedia.MediaId++;
+
+    if (CurrentPresent) {
+      DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card inserted! MediaId=%d\n", Device->BlockIoMedia.MediaId));
+
+      SdhciReset (Device, SDHCI_RESET_ALL);
+      gBS->Stall (10000);
+
+      Status = SdhciInit (Device);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SdhciInit failed during hot-plug: %r\n", Status));
+        Device->BlockIoMedia.MediaPresent = FALSE;
+        Device->MediaInitFailed           = TRUE;
+        Device->TotalBlocks               = 0;
+        Device->BlockIoMedia.LastBlock    = 0;
+      } else {
+        Status = SdStartup (Device);
+        if (!EFI_ERROR (Status)) {
+          Device->MediaInitFailed        = FALSE;
+          Device->BlockIoMedia.BlockSize = Device->BlockSize;
+          Device->BlockIoMedia.LastBlock = Device->TotalBlocks > 0 ? Device->TotalBlocks - 1 : 0;
+          DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card initialized: %lld blocks\n", Device->TotalBlocks));
+        } else {
+          DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SD card initialization failed: %r\n", Status));
+          Device->BlockIoMedia.MediaPresent = FALSE;
+          Device->MediaInitFailed           = TRUE;
+          Device->TotalBlocks               = 0;
+          Device->BlockIoMedia.LastBlock    = 0;
+        }
+      }
+    } else {
+      DEBUG ((DEBUG_INFO, "SdMmcPciGli: SD card removed! MediaId=%d\n", Device->BlockIoMedia.MediaId));
+      Device->MediaInitFailed        = FALSE;
+      Device->TotalBlocks            = 0;
+      Device->BlockIoMedia.LastBlock = 0;
+    }
+
+    return EFI_MEDIA_CHANGED;
+  }
+
+  if (!CurrentPresent) {
+    return EFI_NO_MEDIA;
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
   Timer callback to check for SD card insertion/removal.
 
   @param[in] Event    The timer event
-  @param[in] Context  Pointer to SD_MMC_CB_DEVICE
+  @param[in] Context  Pointer to SD_MMC_GLI_DEVICE
 
 **/
+STATIC
 VOID
 EFIAPI
 MediaChangeTimerCallback (
@@ -39,72 +129,12 @@ MediaChangeTimerCallback (
   IN VOID       *Context
   )
 {
-  SD_MMC_CB_DEVICE  *Device;
-  UINT32            PresentState;
-  BOOLEAN           CurrentPresent;
-  BOOLEAN           PreviousPresent;
+  SD_MMC_GLI_DEVICE  *Device;
+  EFI_STATUS        Status;
 
-  Device = (SD_MMC_CB_DEVICE *)Context;
-
-  //
-  // Only check for removable media (SD cards)
-  //
-  if (Device->IsEMMC) {
-    return;
-  }
-
-  //
-  // Check if card is present
-  //
-  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-  CurrentPresent = (PresentState & SDHCI_CARD_PRESENT) != 0;
-  PreviousPresent = Device->BlockIoMedia.MediaPresent;
-
-  //
-  // If media state changed, update and trigger reconnection
-  //
-  if (CurrentPresent != PreviousPresent) {
-    Device->BlockIoMedia.MediaPresent = CurrentPresent;
-    Device->BlockIoMedia.MediaId++;
-
-    if (CurrentPresent) {
-      DEBUG ((DEBUG_INFO, "SdMmcCb: SD card inserted! MediaId=%d\n", Device->BlockIoMedia.MediaId));
-
-      //
-      // Re-initialize the SD card to get its capacity and parameters
-      // First, reset the controller to clear any stale state from previous card
-      //
-      SdhciReset (Device, SDHCI_RESET_ALL);
-      gBS->Stall (10000);  // 10ms for reset to complete
-
-      // Re-initialize the controller for the new card
-      EFI_STATUS Status = SdhciInit (Device);
-      if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "SdMmcCb: SdhciInit failed during hot-plug: %r\n", Status));
-        Device->BlockIoMedia.MediaPresent = FALSE;
-        Device->BlockIoMedia.LastBlock = 0;
-      } else {
-        // Now initialize the card
-        Status = SdStartup (Device);
-        if (!EFI_ERROR (Status)) {
-          // Update BlockIo media with new card's capacity
-          Device->BlockIoMedia.BlockSize = Device->BlockSize;
-          Device->BlockIoMedia.LastBlock = Device->TotalBlocks > 0 ? Device->TotalBlocks - 1 : 0;
-          DEBUG ((DEBUG_INFO, "SdMmcCb: SD card initialized: %lld blocks\n", Device->TotalBlocks));
-        } else {
-          DEBUG ((DEBUG_ERROR, "SdMmcCb: SD card initialization failed: %r\n", Status));
-          // Set media as not present if init fails
-          Device->BlockIoMedia.MediaPresent = FALSE;
-          Device->BlockIoMedia.LastBlock = 0;
-        }
-      }
-    } else {
-      DEBUG ((DEBUG_INFO, "SdMmcCb: SD card removed! MediaId=%d\n", Device->BlockIoMedia.MediaId));
-      // Reset capacity when card is removed
-      Device->TotalBlocks = 0;
-      Device->BlockIoMedia.LastBlock = 0;
-    }
-
+  Device = (SD_MMC_GLI_DEVICE *)Context;
+  Status = SdMmcPciGliDetectMedia (Device);
+  if (Status == EFI_MEDIA_CHANGED) {
     //
     // Reinstall BlockIo protocol to trigger BDS reconnection
     // This makes the boot menu refresh automatically
@@ -143,13 +173,8 @@ SdMmcPciGliDriverBindingSupported (
   EFI_PCI_IO_PROTOCOL  *PciIo;
   PCI_TYPE00           PciData;
 
-  PciIo            = NULL;
+  PciIo = NULL;
 
-  //DEBUG ((DEBUG_INFO, "SdMmcPciGli: Supported() called\n"));
-
-  //
-  // Open PCI I/O Protocol
-  //
   Status = gBS->OpenProtocol (
                   Controller,
                   &gEfiPciIoProtocolGuid,
@@ -159,15 +184,9 @@ SdMmcPciGliDriverBindingSupported (
                   EFI_OPEN_PROTOCOL_BY_DRIVER
                   );
   if (EFI_ERROR (Status)) {
-    //DEBUG ((DEBUG_WARN, "SdMmcPciGli: OpenProtocol failed: %r\n", Status));
     return Status;
   }
 
-  //DEBUG ((DEBUG_INFO, "SdMmcPciGli: OpenProtocol succeeded, reading PCI config...\n"));
-
-  //
-  // Read PCI configuration space
-  //
   Status = PciIo->Pci.Read (
                         PciIo,
                         EfiPciIoWidthUint32,
@@ -176,37 +195,22 @@ SdMmcPciGliDriverBindingSupported (
                         &PciData
                         );
   if (EFI_ERROR (Status)) {
-    //DEBUG ((DEBUG_ERROR, "SdMmcPciGli: PCI read failed: %r\n", Status));
     goto Done;
   }
 
-  //
-  // Debug: Print every device we check
-  //
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Checking device %04x:%04x\n",
           PciData.Hdr.VendorId, PciData.Hdr.DeviceId));
 
-  //
-  // Check if this is an SD Host Controller (Class 08, SubClass 05)
-  // This matches Depthcharge's approach: support ALL SDHCI controllers
-  //
-  if (PciData.Hdr.ClassCode[2] != PCI_CLASS_SYSTEM_PERIPHERAL ||
-      PciData.Hdr.ClassCode[1] != PCI_SUBCLASS_SD_HOST_CONTROLLER) {
+  if ((PciData.Hdr.ClassCode[2] != PCI_CLASS_SYSTEM_PERIPHERAL) ||
+      (PciData.Hdr.ClassCode[1] != PCI_SUBCLASS_SD_HOST_CONTROLLER))
+  {
     Status = EFI_UNSUPPORTED;
     goto Done;
   }
 
   //
-  // This is an SDHCI controller - we support it!
-  // Same universal approach as Depthcharge's pci_sdhci.c
-  //
-  DEBUG ((DEBUG_INFO, "SdMmcPciGli: Found SDHCI controller %04x:%04x (Class=%02x SubClass=%02x)\n",
-          PciData.Hdr.VendorId, PciData.Hdr.DeviceId,
-          PciData.Hdr.ClassCode[2], PciData.Hdr.ClassCode[1]));
-
-  //
-  // This driver ONLY supports Genesys Logic controllers
-  // Return EFI_UNSUPPORTED for all other vendors to allow other drivers to bind
+  // Bind only Genesys Logic GL97xx parts. Other SDHCI controllers stay
+  // with SdMmcPciHcDxe.
   //
   if (PciData.Hdr.VendorId != 0x17a0) {
     Status = EFI_UNSUPPORTED;
@@ -262,16 +266,16 @@ SdMmcPciGliDriverBindingStart (
   IN EFI_DEVICE_PATH_PROTOCOL     *RemainingDevicePath
   )
 {
-  EFI_STATUS               Status;
-  SD_MMC_CB_DEVICE         *Device;
-  EFI_PCI_IO_PROTOCOL      *PciIo;
-  UINT64                   Supports;
-  UINTN                    MmioBase;
-  PCI_TYPE00               PciData;
-  UINT32                   SlotType;
-  EFI_DEVICE_PATH_PROTOCOL *NewDevicePath;
-  EMMC_DEVICE_PATH         EmmcNode;
-  SD_DEVICE_PATH           SdNode;
+  EFI_STATUS                         Status;
+  SD_MMC_GLI_DEVICE                   *Device;
+  EFI_PCI_IO_PROTOCOL                *PciIo;
+  UINT64                             Supports;
+  EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR  *BarDesc;
+  PCI_TYPE00                         PciData;
+  UINT32                             SlotType;
+  EFI_DEVICE_PATH_PROTOCOL           *NewDevicePath;
+  EMMC_DEVICE_PATH                   EmmcNode;
+  SD_DEVICE_PATH                     SdNode;
 
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: DriverBindingStart called\n"));
 
@@ -295,13 +299,13 @@ SdMmcPciGliDriverBindingStart (
   //
   // Allocate device context
   //
-  Device = AllocateZeroPool (sizeof (SD_MMC_CB_DEVICE));
+  Device = AllocateZeroPool (sizeof (SD_MMC_GLI_DEVICE));
   if (Device == NULL) {
     Status = EFI_OUT_OF_RESOURCES;
     goto Error;
   }
 
-  Device->Signature = SD_MMC_CB_SIGNATURE;
+  Device->Signature = SD_MMC_GLI_SIGNATURE;
   Device->ControllerHandle = Controller;
   Device->PciIo = PciIo;
 
@@ -363,13 +367,14 @@ SdMmcPciGliDriverBindingStart (
                     PciIo,
                     EfiPciIoAttributeOperationGet,
                     0,
-                    &Supports
+                    &Device->OriginalPciAttributes
                     );
   if (EFI_ERROR (Status)) {
     goto Error;
   }
 
-  Supports &= (UINT64)EFI_PCI_DEVICE_ENABLE;
+  Device->PciAttributesSaved = TRUE;
+  Supports                   = Device->OriginalPciAttributes & (UINT64)EFI_PCI_DEVICE_ENABLE;
   Status = PciIo->Attributes (
                     PciIo,
                     EfiPciIoAttributeOperationEnable,
@@ -381,33 +386,34 @@ SdMmcPciGliDriverBindingStart (
   }
 
   //
-  // Get BAR0 (MMIO base) - Read directly from PCI config space
+  // Get the BAR0 host address from PciIo. This returns the full
+  // mapped address for both 32-bit and 64-bit memory BARs.
   //
-  Status = PciIo->Pci.Read (
-                        PciIo,
-                        EfiPciIoWidthUint32,
-                        PCI_BASE_ADDRESSREG_OFFSET,
-                        1,
-                        &MmioBase
-                        );
+  BarDesc = NULL;
+  Status  = PciIo->GetBarAttributes (
+                     PciIo,
+                     0,
+                     NULL,
+                     (VOID **)&BarDesc
+                     );
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read BAR0: %r\n", Status));
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to get BAR0 attributes: %r\n", Status));
     goto Error;
   }
 
-  //
-  // Clear lower bits (memory type flags - bit 0=Memory Space Indicator, bits 1-2=Type, bit 3=Prefetchable)
-  //
-  MmioBase &= ~0xFULL;
-
-  if (MmioBase == 0) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: BAR0 is not assigned!\n"));
+  if ((BarDesc->Desc != ACPI_ADDRESS_SPACE_DESCRIPTOR) ||
+      (BarDesc->ResType != ACPI_ADDRESS_SPACE_TYPE_MEM) ||
+      (BarDesc->AddrRangeMin == 0))
+  {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: BAR0 is not a usable memory BAR\n"));
+    FreePool (BarDesc);
     Status = EFI_DEVICE_ERROR;
     goto Error;
   }
 
-  Device->MmioBase = (VOID *)MmioBase;
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: MMIO Base = 0x%016lx\n", (UINT64)MmioBase));
+  Device->MmioBase = (VOID *)(UINTN)BarDesc->AddrRangeMin;
+  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: MMIO Base = 0x%016lx\n", BarDesc->AddrRangeMin));
+  FreePool (BarDesc);
 
   //
   // Read controller version and capabilities
@@ -461,19 +467,17 @@ SdMmcPciGliDriverBindingStart (
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Initializing SD card...\n"));
     Status = SdStartup (Device);
     if (EFI_ERROR (Status)) {
+      // Empty slot or unusable card: keep BlockIo and hot-plug alive so a
+      // later insert can initialize the slot without a reboot.
+      Device->BlockSize = 512;
+      Device->TotalBlocks = 0;
+      Device->HighCapacity = TRUE;
+      Device->BlockIoMedia.MediaPresent = FALSE;
       if (Status == EFI_NOT_FOUND) {
-        // SD card not present - this is OK for removable media
-        // Set defaults and continue (BlockIo will report no media, hot-plug will detect insertion)
-        Device->BlockSize = 512;
-        Device->TotalBlocks = 0;
-        Device->HighCapacity = TRUE;
-        Device->BlockIoMedia.MediaPresent = FALSE;
         DEBUG ((DEBUG_INFO, "SdMmcPciGli: No SD card present, installing driver for hot-plug support\n"));
       } else {
-        // Actual initialization failure (timeout, device error, etc.)
-        // Don't install BlockIo protocol - controller is not functional
-        DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SD card initialization failed: %r\n", Status));
-        goto Error;
+        Device->MediaInitFailed = TRUE;
+        DEBUG ((DEBUG_WARN, "SdMmcPciGli: SD card initialization failed: %r, waiting for hot-plug\n", Status));
       }
     }
   }
@@ -488,7 +492,8 @@ SdMmcPciGliDriverBindingStart (
   //
   Device->BlockIoMedia.MediaId = 0;
   Device->BlockIoMedia.RemovableMedia = !Device->IsEMMC;  // SD cards are removable
-  Device->BlockIoMedia.MediaPresent = TRUE;  // Assume present (updated during init if failed)
+  // Successful eMMC/SD init leaves Status as EFI_SUCCESS. Empty or failed SD stays absent.
+  Device->BlockIoMedia.MediaPresent = !EFI_ERROR (Status);
   Device->BlockIoMedia.LogicalPartition = FALSE;
   Device->BlockIoMedia.ReadOnly = FALSE;
   Device->BlockIoMedia.WriteCaching = FALSE;
@@ -501,23 +506,19 @@ SdMmcPciGliDriverBindingStart (
   //
   Device->BlockIo.Revision = EFI_BLOCK_IO_PROTOCOL_REVISION3;
   Device->BlockIo.Media = &Device->BlockIoMedia;
-  Device->BlockIo.Reset = SdMmcDcBlockIoReset;
-  Device->BlockIo.ReadBlocks = SdMmcDcBlockIoReadBlocks;
-  Device->BlockIo.WriteBlocks = SdMmcDcBlockIoWriteBlocks;
-  Device->BlockIo.FlushBlocks = SdMmcDcBlockIoFlushBlocks;
+  Device->BlockIo.Reset = SdMmcGliBlockIoReset;
+  Device->BlockIo.ReadBlocks = SdMmcGliBlockIoReadBlocks;
+  Device->BlockIo.WriteBlocks = SdMmcGliBlockIoWriteBlocks;
+  Device->BlockIo.FlushBlocks = SdMmcGliBlockIoFlushBlocks;
 
   //
   // Initialize DiskInfo Protocol
   //
-  if (Device->IsEMMC) {
-    CopyGuid (&Device->DiskInfo.Interface, &gEfiDiskInfoSdMmcInterfaceGuid);
-  } else {
-    CopyGuid (&Device->DiskInfo.Interface, &gEfiDiskInfoSdMmcInterfaceGuid);
-  }
-  Device->DiskInfo.Inquiry = SdMmcDcDiskInfoInquiry;
-  Device->DiskInfo.Identify = SdMmcDcDiskInfoIdentify;
-  Device->DiskInfo.SenseData = SdMmcDcDiskInfoSenseData;
-  Device->DiskInfo.WhichIde = SdMmcDcDiskInfoWhichIde;
+  CopyGuid (&Device->DiskInfo.Interface, &gEfiDiskInfoSdMmcInterfaceGuid);
+  Device->DiskInfo.Inquiry = SdMmcGliDiskInfoInquiry;
+  Device->DiskInfo.Identify = SdMmcGliDiskInfoIdentify;
+  Device->DiskInfo.SenseData = SdMmcGliDiskInfoSenseData;
+  Device->DiskInfo.WhichIde = SdMmcGliDiskInfoWhichIde;
 
   //
   // Create device path for the card device
@@ -597,14 +598,29 @@ SdMmcPciGliDriverBindingStart (
                   );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to open PciIo BY_CHILD: %r\n", Status));
-    gBS->UninstallMultipleProtocolInterfaces (
-           Device->ChildHandle,
-           &gEfiBlockIoProtocolGuid,
-           &Device->BlockIo,
-           &gEfiDiskInfoProtocolGuid,
-           &Device->DiskInfo,
-           NULL
-           );
+    if (NewDevicePath != NULL) {
+      gBS->UninstallMultipleProtocolInterfaces (
+             Device->ChildHandle,
+             &gEfiDevicePathProtocolGuid,
+             NewDevicePath,
+             &gEfiBlockIoProtocolGuid,
+             &Device->BlockIo,
+             &gEfiDiskInfoProtocolGuid,
+             &Device->DiskInfo,
+             NULL
+             );
+      FreePool (NewDevicePath);
+    } else {
+      gBS->UninstallMultipleProtocolInterfaces (
+             Device->ChildHandle,
+             &gEfiBlockIoProtocolGuid,
+             &Device->BlockIo,
+             &gEfiDiskInfoProtocolGuid,
+             &Device->DiskInfo,
+             NULL
+             );
+    }
+
     goto Error;
   }
 
@@ -645,6 +661,16 @@ SdMmcPciGliDriverBindingStart (
 
 Error:
   if (Device != NULL) {
+    SdhciFreeDmaResources (Device);
+    if (Device->PciAttributesSaved && (Device->PciIo != NULL)) {
+      Device->PciIo->Attributes (
+                       Device->PciIo,
+                       EfiPciIoAttributeOperationSet,
+                       Device->OriginalPciAttributes,
+                       NULL
+                       );
+    }
+
     FreePool (Device);
   }
 
@@ -682,8 +708,10 @@ SdMmcPciGliDriverBindingStop (
 {
   EFI_STATUS                Status;
   EFI_BLOCK_IO_PROTOCOL     *BlockIo;
-  SD_MMC_CB_DEVICE          *Device;
+  SD_MMC_GLI_DEVICE          *Device;
   EFI_DEVICE_PATH_PROTOCOL  *DevicePath;
+
+  DevicePath = NULL;
 
   if (NumberOfChildren == 0) {
     //
@@ -713,7 +741,7 @@ SdMmcPciGliDriverBindingStop (
     return Status;
   }
 
-  Device = SD_MMC_CB_DEVICE_FROM_BLOCK_IO (BlockIo);
+  Device = SD_MMC_GLI_DEVICE_FROM_BLOCK_IO (BlockIo);
 
   //
   // Get device path to free it later
@@ -773,11 +801,15 @@ SdMmcPciGliDriverBindingStop (
   //
   // Free ADMA descriptors if allocated
   //
-  if (Device->AdmaDescs != NULL) {
-    FreePool (Device->AdmaDescs);
-  }
-  if (Device->Adma64Descs != NULL) {
-    FreePool (Device->Adma64Descs);
+  SdhciFreeDmaResources (Device);
+
+  if (Device->PciAttributesSaved && (Device->PciIo != NULL)) {
+    Device->PciIo->Attributes (
+                     Device->PciIo,
+                     EfiPciIoAttributeOperationSet,
+                     Device->OriginalPciAttributes,
+                     NULL
+                     );
   }
 
   //
@@ -806,7 +838,7 @@ InitializeSdMmcPciGliDxe (
 {
   EFI_STATUS  Status;
 
-  DEBUG ((DEBUG_INFO, "SdMmcPciGli: Depthcharge-based SDHCI Driver Loading...\n"));
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL97xx SDHCI driver loading\n"));
 
   Status = EfiLibInstallDriverBindingComponentName2 (
              ImageHandle,

@@ -1,5 +1,5 @@
 /** @file
-  SDHCI Core Functions (ported from Depthcharge sdhci.c)
+  SDHCI core functions for the Genesys Logic GL97xx driver.
 
   Copyright (c) 2025, Matt DeVillier. All rights reserved.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -19,18 +19,13 @@
 **/
 EFI_STATUS
 SdhciReset (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN UINT8             Mask
   )
 {
   UINT32  Timeout;
   UINT8   Value;
 
-  // DEBUG ((DEBUG_INFO, "SdMmcPciGli: SdhciReset(0x%02x)\n", Mask));
-
-  //
-  // Write reset mask
-  //
   SdhciWriteb (Device, SDHCI_SOFTWARE_RESET, Mask);
 
   //
@@ -41,6 +36,14 @@ SdhciReset (
     Value = SdhciReadb (Device, SDHCI_SOFTWARE_RESET);
     if ((Value & Mask) == 0) {
       DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Reset complete\n"));
+      //
+      // Linux re-applies GL9750 vendor DMA setup after every reset.
+      // RESET_ALL can restore the default R_OSRC_LMT burst limit.
+      //
+      if ((Mask & SDHCI_RESET_ALL) != 0) {
+        Gl9750ClearReadBurstLimit (Device);
+      }
+
       return EFI_SUCCESS;
     }
     gBS->Stall (10);
@@ -61,15 +64,10 @@ SdhciReset (
 **/
 EFI_STATUS
 SdhciSetPower (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN UINT8             PowerMode
   )
 {
-  // DEBUG ((DEBUG_INFO, "SdMmcPciGli: SdhciSetPower(0x%02x)\n", PowerMode));
-
-  //
-  // Set voltage and power on
-  //
   SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode | SDHCI_POWER_ON);
 
   //
@@ -90,11 +88,12 @@ SdhciSetPower (
 **/
 EFI_STATUS
 SdhciSetClock (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN UINT32            Clock
   )
 {
   UINT32   Div;
+  UINT32   TotalDiv;
   UINT16   ClkReg;
   UINT32   Timeout;
   UINT32   ActualClock;
@@ -102,8 +101,6 @@ SdhciSetClock (
   UINT16   HostControl2;
   UINT8    UhsMode;
   BOOLEAN  IsSdr104;
-
-  // DEBUG ((DEBUG_INFO, "SdMmcPciGli: SdhciSetClock(%d Hz)\n", Clock));
 
   //
   // For GL9750/GL9755, disable SSC PLL before changing clock
@@ -124,30 +121,32 @@ SdhciSetClock (
   }
 
   //
-  // Calculate divisor (SDHCI 3.0 spec: Actual Clock = Base Clock / (2 * Div))
-  // Div = 0 means no division (full speed)
-  // Note: Calculate BEFORE PLL programming (Linux does this)
+  // Calculate the SDHCI 3.0 divider. Hardware divides by 2 * N, and
+  // N = 0 selects the base clock. Search even total divisors, then
+  // store N = TotalDiv / 2. This driver programs the 8-bit N field,
+  // so the largest total divisor is 510.
   //
-  Div = 0;
-  ActualClock = Clock;
+  Div           = 0;
+  ActualClock   = Clock;
   PllProgrammed = FALSE;
 
   if (Device->ClockBase > 0) {
-    for (Div = 1; Div < 256; Div++) {
-      if ((Device->ClockBase / (2 * Div)) <= Clock) {
-        break;
-      }
-    }
-    if (Div == 256) {
-      Div = 255;
-    }
-    Div >>= 1;
-
-    // Calculate actual clock (before PLL programming)
-    if (Div == 0) {
+    if (Device->ClockBase <= Clock) {
+      Div         = 0;
       ActualClock = Device->ClockBase;
     } else {
-      ActualClock = Device->ClockBase / (2 * Div);
+      for (TotalDiv = 2; TotalDiv < 512; TotalDiv += 2) {
+        if ((Device->ClockBase / TotalDiv) <= Clock) {
+          break;
+        }
+      }
+
+      if (TotalDiv > 510) {
+        TotalDiv = 510;
+      }
+
+      Div         = TotalDiv >> 1;
+      ActualClock = Device->ClockBase / TotalDiv;
     }
   }
 
@@ -159,8 +158,8 @@ SdhciSetClock (
   if (Device->IsGL9750 || Device->IsGL9755) {
     // Check if we're in SDR104 mode by checking HOST_CONTROL2 register
     HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
-    UhsMode = HostControl2 & 0x0007;  // UHS mode bits [2:0]
-    IsSdr104 = (UhsMode == 0x0003);  // SDR104 = 0x0003
+    UhsMode  = HostControl2 & SDHCI_CTRL_UHS_MASK;
+    IsSdr104 = (UhsMode == SDHCI_CTRL_UHS_SDR104);
 
     if (Clock == 200000000 && IsSdr104) {
       // SDR104: Use 205MHz PLL
@@ -238,7 +237,7 @@ SdhciSetClock (
 }
 
 /**
-  Send command (using Depthcharge's simple polling approach).
+  Send an SDHCI command using polled interrupt status.
 
   @param[in]  Device        Device context
   @param[in]  Cmd           Command index
@@ -255,7 +254,7 @@ SdhciSetClock (
 **/
 EFI_STATUS
 SdhciSendCommand (
-  IN     SD_MMC_CB_DEVICE  *Device,
+  IN     SD_MMC_GLI_DEVICE  *Device,
   IN     UINT32            Cmd,
   IN     UINT32            Arg,
   IN     UINT32            ResponseType,
@@ -274,15 +273,20 @@ SdhciSendCommand (
   UINT16      TransferMode;
   UINT8       Flags;
   UINT32      InhibitMask;
+  BOOLEAN     DataMapped;
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: CMD%d arg=0x%08x%s\n",
           Cmd, Arg, (DataBuffer != NULL) ? " [DATA]" : ""));
+
+  DataMapped = FALSE;
 
   //
   // Wait for CMD and DAT lines to be ready
   // For R1B responses (busy), we need to wait for DATA_INHIBIT to clear as well
   //
-  Timeout = 10000;
+  // Wait up to 1 s for inhibit bits to clear. After a write, DAT0 can
+  // stay busy well past 10 ms.
+  Timeout = 1000000;
   InhibitMask = SDHCI_CMD_INHIBIT;
   if (DataBuffer != NULL || (ResponseType & MMC_RSP_BUSY)) {
     InhibitMask |= SDHCI_DATA_INHIBIT;
@@ -322,6 +326,8 @@ SdhciSendCommand (
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to setup ADMA: %r\n", Status));
       return Status;
     }
+
+    DataMapped = TRUE;
 
     //
     // Set block size and count
@@ -399,22 +405,22 @@ SdhciSendCommand (
       if (IntStatus & SDHCI_INT_ADMA_ERROR) DEBUG ((DEBUG_ERROR, "ADMA_ERROR "));
       DEBUG ((DEBUG_ERROR, ")\n"));
       SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+      SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+      if (DataMapped) {
+        SdhciUnmapData (Device);
+      }
+
       return EFI_DEVICE_ERROR;
     }
 
     if (IntStatus & SDHCI_INT_RESPONSE) {
       //
-      // Command complete!
-      //
-      SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
-
-      //
-      // Read response if needed
+      // Read response if needed. Data commands leave RESPONSE set so
+      // SdhciCompleteAdma can wait for DATA_END with the long timeout.
       //
       if (Response != NULL && (ResponseType & MMC_RSP_PRESENT)) {
         if (ResponseType & MMC_RSP_136) {
-          // Long response (R2) - CRC is stripped so we need to do some shifting
-          // Read in reverse order and shift by 8 bits (like Depthcharge does)
+          // Long response (R2): CRC is stripped, so shift and reassemble.
           Response[0] = SdhciReadl (Device, SDHCI_RESPONSE + 12) << 8;
           Response[1] = SdhciReadl (Device, SDHCI_RESPONSE + 8) << 8;
           Response[2] = SdhciReadl (Device, SDHCI_RESPONSE + 4) << 8;
@@ -429,19 +435,20 @@ SdhciSendCommand (
         }
       }
 
-      // DEBUG ((DEBUG_INFO, "SdMmcPciGli: CMD%d complete!\n", Cmd));
-
       //
       // If no data transfer, we're done
       //
       if (DataBuffer == NULL) {
+        SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
         return EFI_SUCCESS;
       }
 
       //
       // ADMA Data Transfer - controller handles everything
       //
-      return SdhciCompleteAdma (Device, 10000);
+      Status = SdhciCompleteAdma (Device, 10000);
+      SdhciUnmapData (Device);
+      return Status;
     }
 
     gBS->Stall (10);
@@ -449,11 +456,92 @@ SdhciSendCommand (
   }
 
   DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Command timeout!\n"));
+  SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+  SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+  if (DataMapped) {
+    SdhciUnmapData (Device);
+  }
+
   return EFI_TIMEOUT;
 }
 
 /**
-  Setup ADMA descriptor table for data transfer (from Depthcharge)
+  Copy a CMD2 R2 CID into an EDK2 CID structure.
+
+  SdhciSendCommand stores R2 most-significant word first. EMMC_CID and
+  SD_CID start at the CRC byte, matching SDHCI RESP0-first order used by
+  EmmcDxe and SdDxe.
+
+  @param[out] Cid       16-byte CID structure
+  @param[in]  Response  R2 words from SdhciSendCommand
+**/
+VOID
+SdhciCopyCidFromR2 (
+  OUT VOID          *Cid,
+  IN  CONST UINT32  *Response
+  )
+{
+  UINT32  CidWords[4];
+
+  CidWords[0] = Response[3];
+  CidWords[1] = Response[2];
+  CidWords[2] = Response[1];
+  CidWords[3] = Response[0];
+  CopyMem (Cid, CidWords, sizeof (CidWords));
+}
+
+/**
+  Unmap the current ADMA data buffer, if it is mapped.
+
+  @param[in] Device  Device context
+**/
+VOID
+SdhciUnmapData (
+  IN SD_MMC_GLI_DEVICE  *Device
+  )
+{
+  if ((Device->PciIo != NULL) && (Device->DataMap != NULL)) {
+    Device->PciIo->Unmap (Device->PciIo, Device->DataMap);
+    Device->DataMap = NULL;
+    Device->DataPhy = 0;
+  }
+}
+
+/**
+  Release ADMA descriptor and data mappings.
+
+  @param[in] Device  Device context
+**/
+VOID
+SdhciFreeDmaResources (
+  IN SD_MMC_GLI_DEVICE  *Device
+  )
+{
+  SdhciUnmapData (Device);
+
+  if ((Device->PciIo != NULL) && (Device->AdmaMap != NULL)) {
+    Device->PciIo->Unmap (Device->PciIo, Device->AdmaMap);
+    Device->AdmaMap     = NULL;
+    Device->AdmaDescPhy = 0;
+  }
+
+  if ((Device->PciIo != NULL) && (Device->AdmaDescs != NULL)) {
+    Device->PciIo->FreeBuffer (
+                     Device->PciIo,
+                     Device->AdmaPages,
+                     Device->AdmaDescs
+                     );
+    Device->AdmaDescs     = NULL;
+    Device->AdmaPages     = 0;
+    Device->AdmaDescCount = 0;
+  }
+}
+
+/**
+  Setup ADMA descriptor table for data transfer.
+
+  Maps the caller buffer and descriptor table through PciIo so ADMA32
+  receives a bus address below 4 GB.
 
   @param[in]  Device      Pointer to device context
   @param[in]  DataBuffer  Data buffer address (may be above 4GB)
@@ -465,33 +553,50 @@ SdhciSendCommand (
 **/
 EFI_STATUS
 SdhciSetupAdma (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN VOID              *DataBuffer,
   IN UINT32            TotalBytes,
   IN BOOLEAN           IsRead
   )
 {
-  UINT32                NeedDescriptors;
-  UINT32                Remaining;
-  UINT32                i;
-  UINT8                 *BufferPtr;
-  UINT16                Attributes;
-  UINT32                DescLength;
-  EFI_PHYSICAL_ADDRESS  DescTableAddr;
-  UINTN                 BufferAddress;
+  EFI_STATUS                     Status;
+  UINT32                         NeedDescriptors;
+  UINT32                         Remaining;
+  UINT32                         i;
+  UINT16                         Attributes;
+  UINT32                         DescLength;
+  UINTN                          TableSize;
+  UINTN                          Bytes;
+  EFI_PHYSICAL_ADDRESS           BufferAddress;
+  EFI_PCI_IO_PROTOCOL_OPERATION  MapOp;
 
   if (TotalBytes == 0) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: SdhciSetupAdma: Invalid TotalBytes=0\n"));
     return EFI_INVALID_PARAMETER;
   }
 
-  BufferAddress = (UINTN)DataBuffer;
+  SdhciUnmapData (Device);
 
-  //
-  // ADMA32 can only address 32-bit memory (below 4GB)
-  //
-  if (BufferAddress > 0xFFFFFFFF) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Buffer at 0x%lx is above 4GB, ADMA32 cannot access it\n", BufferAddress));
+  Bytes           = TotalBytes;
+  Device->DataMap = NULL;
+  MapOp           = IsRead ? EfiPciIoOperationBusMasterWrite : EfiPciIoOperationBusMasterRead;
+  Status = Device->PciIo->Map (
+                            Device->PciIo,
+                            MapOp,
+                            DataBuffer,
+                            &Bytes,
+                            &Device->DataPhy,
+                            &Device->DataMap
+                            );
+  if (EFI_ERROR (Status) || (Bytes != TotalBytes)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to map ADMA data buffer: %r\n", Status));
+    SdhciUnmapData (Device);
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  if ((Device->DataPhy + TotalBytes - 1) > 0xFFFFFFFF) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Mapped buffer at 0x%lx is above 4GB, ADMA32 cannot access it\n", Device->DataPhy));
+    SdhciUnmapData (Device);
     return EFI_UNSUPPORTED;
   }
 
@@ -508,29 +613,65 @@ SdhciSetupAdma (
   // This avoids constant reallocation and pool fragmentation
   //
   if (Device->AdmaDescs == NULL || Device->AdmaDescCount < NeedDescriptors) {
-    // Free old allocation if we need to grow
-    if (Device->AdmaDescs != NULL) {
-      FreePool (Device->AdmaDescs);
+    if (Device->AdmaMap != NULL) {
+      Device->PciIo->Unmap (Device->PciIo, Device->AdmaMap);
+      Device->AdmaMap     = NULL;
+      Device->AdmaDescPhy = 0;
     }
 
-    // Allocate with some headroom to avoid frequent reallocations
+    if (Device->AdmaDescs != NULL) {
+      Device->PciIo->FreeBuffer (
+                       Device->PciIo,
+                       Device->AdmaPages,
+                       Device->AdmaDescs
+                       );
+      Device->AdmaDescs = NULL;
+    }
+
     Device->AdmaDescCount = NeedDescriptors + 4;  // Add 4 extra descriptors (~256KB headroom)
-    Device->AdmaDescs = AllocateZeroPool (Device->AdmaDescCount * sizeof (SDHCI_ADMA_DESC));
-    if (Device->AdmaDescs == NULL) {
+    TableSize             = Device->AdmaDescCount * sizeof (SDHCI_ADMA_DESC);
+    Device->AdmaPages     = EFI_SIZE_TO_PAGES (TableSize);
+    Status                = Device->PciIo->AllocateBuffer (
+                                            Device->PciIo,
+                                            AllocateAnyPages,
+                                            EfiBootServicesData,
+                                            Device->AdmaPages,
+                                            (VOID **)&Device->AdmaDescs,
+                                            0
+                                            );
+    if (EFI_ERROR (Status)) {
+      Device->AdmaDescs     = NULL;
       Device->AdmaDescCount = 0;
-      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to allocate %d ADMA descriptors\n", Device->AdmaDescCount));
+      Device->AdmaPages     = 0;
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to allocate ADMA descriptors: %r\n", Status));
+      SdhciUnmapData (Device);
       return EFI_OUT_OF_RESOURCES;
     }
-  } else {
-    // Reuse existing allocation, just zero it
-    ZeroMem (Device->AdmaDescs, NeedDescriptors * sizeof (SDHCI_ADMA_DESC));
+
+    Bytes           = TableSize;
+    Device->AdmaMap = NULL;
+    Status = Device->PciIo->Map (
+                              Device->PciIo,
+                              EfiPciIoOperationBusMasterCommonBuffer,
+                              Device->AdmaDescs,
+                              &Bytes,
+                              &Device->AdmaDescPhy,
+                              &Device->AdmaMap
+                              );
+    if (EFI_ERROR (Status) || (Bytes != TableSize) || ((Device->AdmaDescPhy + TableSize - 1) > 0xFFFFFFFF)) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to map ADMA descriptor table: %r\n", Status));
+      SdhciFreeDmaResources (Device);
+      return EFI_OUT_OF_RESOURCES;
+    }
   }
 
+  ZeroMem (Device->AdmaDescs, NeedDescriptors * sizeof (SDHCI_ADMA_DESC));
+
   //
-  // Build descriptor chain using direct physical addresses
+  // Build descriptor chain from the mapped bus address
   //
-  BufferPtr = (UINT8 *)DataBuffer;
-  Remaining = TotalBytes;
+  BufferAddress = Device->DataPhy;
+  Remaining     = TotalBytes;
 
   for (i = 0; Remaining > 0; i++) {
     if (Remaining < SDHCI_MAX_PER_DESCRIPTOR) {
@@ -538,6 +679,7 @@ SdhciSetupAdma (
     } else {
       DescLength = SDHCI_MAX_PER_DESCRIPTOR;
     }
+
     Remaining -= DescLength;
 
     Attributes = SDHCI_ADMA_VALID | SDHCI_ACT_TRAN;
@@ -546,38 +688,25 @@ SdhciSetupAdma (
     }
 
     Device->AdmaDescs[i].Attributes = Attributes;
-    Device->AdmaDescs[i].Length = (UINT16)(DescLength & 0xFFFF);
-    Device->AdmaDescs[i].Address = (UINT32)(UINTN)BufferPtr;
+    Device->AdmaDescs[i].Length     = (UINT16)(DescLength & 0xFFFF);
+    Device->AdmaDescs[i].Address    = (UINT32)BufferAddress;
 
-    BufferPtr += DescLength;
+    BufferAddress += DescLength;
   }
 
-  //
-  // Write descriptor table address to ADMA registers
-  //
-  DescTableAddr = (EFI_PHYSICAL_ADDRESS)(UINTN)Device->AdmaDescs;
-
-  //
-  // Verify descriptor table is below 4GB (ADMA32 limitation)
-  //
-  if (DescTableAddr > 0xFFFFFFFF) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Descriptor table at 0x%lx is above 4GB!\n", DescTableAddr));
-    return EFI_UNSUPPORTED;
-  }
-
-  SdhciWritel (Device, SDHCI_ADMA_ADDRESS, (UINT32)DescTableAddr);
+  SdhciWritel (Device, SDHCI_ADMA_ADDRESS, (UINT32)Device->AdmaDescPhy);
   if (Device->UseDma64) {
-    SdhciWritel (Device, SDHCI_ADMA_ADDRESS_HI, (UINT32)(DescTableAddr >> 32));
+    SdhciWritel (Device, SDHCI_ADMA_ADDRESS_HI, (UINT32)(Device->AdmaDescPhy >> 32));
   }
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: ADMA setup: %d descriptors, %d bytes, buffer=0x%lx\n",
-          NeedDescriptors, TotalBytes, BufferAddress));
+          NeedDescriptors, TotalBytes, Device->DataPhy));
 
   return EFI_SUCCESS;
 }
 
 /**
-  Wait for ADMA transfer to complete (from Depthcharge)
+  Wait for ADMA transfer to complete.
 
   @param[in]  Device      Pointer to device context
   @param[in]  TimeoutMs   Timeout in milliseconds
@@ -588,7 +717,7 @@ SdhciSetupAdma (
 **/
 EFI_STATUS
 SdhciCompleteAdma (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN UINT32            TimeoutMs
   )
 {
@@ -634,14 +763,12 @@ SdhciCompleteAdma (
 
   // If we got DATA_END already, transfer is complete!
   if ((IntStatus & SDHCI_INT_DATA_END) != 0) {
-    // DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: ADMA transfer complete (fast path)\n"));
     SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
     return EFI_SUCCESS;
   }
 
   // Otherwise, clear command response and wait for data
   SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
-  // DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: ADMA command response received, waiting for data...\n"));
 
   //
   // Now wait for data transfer to complete
@@ -663,6 +790,7 @@ SdhciCompleteAdma (
 
   if (Retry == 0) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: ADMA data timeout\n"));
+    SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
     return EFI_TIMEOUT;
   }
 
@@ -671,18 +799,113 @@ SdhciCompleteAdma (
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: ADMA transfer error: IntStatus=0x%08x, AdmaError=0x%08x\n",
             IntStatus, AdmaError));
 
-    // Reset data line
-    SdhciReset (Device, SDHCI_RESET_DATA);
+    SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
     return EFI_DEVICE_ERROR;
   }
 
-  // DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: ADMA transfer complete\n"));
   return EFI_SUCCESS;
+}
+
+/**
+  Execute the SDHCI tuning procedure.
+
+  The host consumes the tuning block internally. CMD19 uses 64 bytes;
+  CMD21 on an 8-bit eMMC bus uses 128 bytes.
+
+  @param[in] Device     Device context
+  @param[in] Cmd        Tuning command (19 for SD, 21 for eMMC)
+  @param[in] BlockSize  Tuning block size in bytes
+
+  @retval EFI_SUCCESS  Sampling clock tuned
+  @retval Others       Tuning failed
+**/
+EFI_STATUS
+SdhciExecuteTuning (
+  IN SD_MMC_GLI_DEVICE  *Device,
+  IN UINT32            Cmd,
+  IN UINT32            BlockSize
+  )
+{
+  UINT32  Timeout;
+  UINT32  IntStatus;
+  UINT32  PresentState;
+  UINT16  HostControl2;
+  UINT32  i;
+
+  IntStatus = 0;
+
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 |= SDHCI_CTRL_EXEC_TUNING;
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+
+  for (i = 0; i < 40; i++) {
+    Timeout = 100000;
+    while (Timeout > 0) {
+      PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
+      if ((PresentState & (SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT)) == 0) {
+        break;
+      }
+
+      gBS->Stall (10);
+      Timeout -= 10;
+    }
+
+    if (Timeout == 0) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Tuning CMD%d line not ready\n", Cmd));
+      break;
+    }
+
+    SdhciWritel (Device, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+    SdhciWritew (Device, SDHCI_BLOCK_SIZE, SDHCI_MAKE_BLKSZ (7, BlockSize));
+    SdhciWritew (Device, SDHCI_TRANSFER_MODE, SDHCI_TRNS_READ);
+    SdhciWritel (Device, SDHCI_ARGUMENT, 0);
+    SdhciWritew (
+      Device,
+      SDHCI_COMMAND,
+      SDHCI_MAKE_CMD (
+        Cmd,
+        (SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA)
+        )
+      );
+
+    Timeout = 50000;
+    while (Timeout > 0) {
+      IntStatus = SdhciReadl (Device, SDHCI_INT_STATUS);
+      if (IntStatus & (SDHCI_INT_ERROR | SDHCI_INT_DATA_AVAIL | SDHCI_INT_DATA_END)) {
+        SdhciWritel (Device, SDHCI_INT_STATUS, IntStatus);
+        break;
+      }
+
+      gBS->Stall (10);
+      Timeout -= 10;
+    }
+
+    if ((Timeout == 0) || (IntStatus & SDHCI_INT_ERROR)) {
+      SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+    }
+
+    HostControl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+    if ((HostControl2 & SDHCI_CTRL_EXEC_TUNING) == 0) {
+      if (HostControl2 & SDHCI_CTRL_TUNED_CLK) {
+        DEBUG ((DEBUG_INFO, "SdMmcPciGli: Tuning succeeded after %d iterations\n", i + 1));
+        return EFI_SUCCESS;
+      }
+
+      break;
+    }
+  }
+
+  DEBUG ((DEBUG_WARN, "SdMmcPciGli: Tuning failed\n"));
+  HostControl2  = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
+  HostControl2 &= ~(SDHCI_CTRL_TUNED_CLK | SDHCI_CTRL_EXEC_TUNING);
+  SdhciWritew (Device, SDHCI_HOST_CONTROL2, HostControl2);
+  SdhciReset (Device, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+  return EFI_DEVICE_ERROR;
 }
 
 EFI_STATUS
 SdhciInit (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   EFI_STATUS  Status;
@@ -715,8 +938,21 @@ SdhciInit (
   } else {
     PowerMode |= SDHCI_POWER_330;
   }
-  SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
-  gBS->Stall (10000);  // 10ms for power to stabilize
+
+  //
+  // GL9755 Linux path: enable VDD first, then VDD2 at 1.8V.
+  //
+  if (Device->IsGL9755) {
+    SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
+    gBS->Stall (5000);
+    PowerMode |= SDHCI_VDD2_POWER_ON | SDHCI_VDD2_POWER_180;
+    SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
+    gBS->Stall (5000);
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 power on VDD+VDD2 = 0x%02x\n", PowerMode));
+  } else {
+    SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
+    gBS->Stall (10000);  // 10ms for power to stabilize
+  }
 
   //
   // For eMMC, enable 1.8V signaling in HOST_CONTROL2 (matches depthcharge)
@@ -753,24 +989,22 @@ SdhciInit (
     Device->UseDma64 = FALSE;  // Force ADMA32 for now
 
     HostControl = SdhciReadb (Device, SDHCI_HOST_CONTROL);
-    // Clear timing/bus width bits (like depthcharge MMC_TIMING_INITIALIZATION)
     HostControl &= ~(SDHCI_CTRL_DMA_MASK | SDHCI_CTRL_HISPD | SDHCI_CTRL_4BITBUS | SDHCI_CTRL_8BITBUS);
     HostControl |= SDHCI_CTRL_ADMA32;
     SdhciWriteb (Device, SDHCI_HOST_CONTROL, HostControl);
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: Enabling ADMA32 mode, cleared timing/bus bits\n"));
   } else {
-    DEBUG ((DEBUG_WARN, "SdMmcPciGli: Controller doesn't support ADMA - will use PIO mode\n"));
-    Device->UseDma64 = FALSE;
-    // Leave DMA mode disabled in HOST_CONTROL
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Controller does not support ADMA2\n"));
+    return EFI_UNSUPPORTED;
   }
 
 
   //
-  // Enable interrupts - Match Depthcharge EXACTLY
-  // Enable only data and command interrupts for status polling
+  // Enable command and data status bits for polling. Leave signal enable
+  // clear so the driver stays poll-based.
   //
   SdhciWritel (Device, SDHCI_INT_ENABLE, SDHCI_INT_DATA_MASK | SDHCI_INT_CMD_MASK);
-  SdhciWritel (Device, SDHCI_SIGNAL_ENABLE, 0x0); // Depthcharge uses 0, not ALL_MASK!
+  SdhciWritel (Device, SDHCI_SIGNAL_ENABLE, 0);
 
   //
   // Set initial clock to 400 KHz for identification
@@ -782,10 +1016,15 @@ SdhciInit (
   }
 
   //
-  // Genesys Logic vendor-specific initialization (GL9750, GL9755)
+  // Genesys Logic vendor-specific initialization
   //
   if (Device->IsGL9750 || Device->IsGL9755) {
     Status = Gl975xInit (Device);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  } else if (Device->IsGL9763E) {
+    Status = Gl9763eInit (Device);
     if (EFI_ERROR (Status)) {
       return Status;
     }

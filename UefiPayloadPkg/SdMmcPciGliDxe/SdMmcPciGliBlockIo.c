@@ -8,62 +8,75 @@
 
 #include "SdMmcPciGliDxe.h"
 
+//
+// SDHCI BLOCK_COUNT is 16 bits. 65536 wraps to 0.
+//
+#define SDHCI_MAX_BLOCK_COUNT  65535
+
 /**
-  Check if media is present and update media status.
-  For removable media (SD cards), checks PRESENT_STATE register.
-  For eMMC, always returns TRUE.
+  Transfer one or more blocks, splitting at the SDHCI block-count limit.
 
-  @param[in] Device  Device context
+  @param[in]     Device      Device context
+  @param[in]     Lba         Starting logical block address
+  @param[in]     BlockCount  Number of blocks to transfer
+  @param[in,out] Buffer      Data buffer
+  @param[in]     IsRead      TRUE to read, FALSE to write
 
-  @retval EFI_SUCCESS       Media is present
-  @retval EFI_NO_MEDIA      No media in device
-  @retval EFI_MEDIA_CHANGED Media was changed
+  @retval EFI_SUCCESS       Transfer completed
+  @retval other             Transfer failed
 **/
 STATIC
 EFI_STATUS
-CheckMediaPresence (
-  IN SD_MMC_CB_DEVICE  *Device
+TransferBlocks (
+  IN     SD_MMC_GLI_DEVICE  *Device,
+  IN     EFI_LBA           Lba,
+  IN     UINT32            BlockCount,
+  IN OUT VOID              *Buffer,
+  IN     BOOLEAN           IsRead
   )
 {
-  BOOLEAN  CurrentPresent;
-  BOOLEAN  PreviousPresent;
-  UINT32   PresentState;
+  EFI_STATUS  Status;
+  UINT32      Response[4];
+  UINT32      ChunkCount;
+  UINT32      CmdArg;
+  UINT32      Cmd;
+  UINT8       *BufferPtr;
 
-  //
-  // eMMC is always present (embedded)
-  //
-  if (Device->IsEMMC) {
-    return EFI_SUCCESS;
-  }
+  BufferPtr = (UINT8 *)Buffer;
 
-  //
-  // For SD cards, check PRESENT_STATE register
-  //
-  PresentState = SdhciReadl (Device, SDHCI_PRESENT_STATE);
-  CurrentPresent = (PresentState & SDHCI_CARD_PRESENT) != 0;
-  PreviousPresent = Device->BlockIoMedia.MediaPresent;
+  while (BlockCount > 0) {
+    ChunkCount = (BlockCount > SDHCI_MAX_BLOCK_COUNT) ? SDHCI_MAX_BLOCK_COUNT : BlockCount;
 
-  //
-  // Check if media state changed
-  //
-  if (CurrentPresent != PreviousPresent) {
-    Device->BlockIoMedia.MediaPresent = CurrentPresent;
-    Device->BlockIoMedia.MediaId++;  // Increment to indicate media change
-
-    if (CurrentPresent) {
-      DEBUG ((DEBUG_INFO, "SdMmcPciGli: Media status: inserted\n"));
+    if (Device->HighCapacity) {
+      CmdArg = (UINT32)Lba;
     } else {
-      DEBUG ((DEBUG_INFO, "SdMmcPciGli: Media status: removed\n"));
+      CmdArg = (UINT32)(Lba * Device->BlockSize);
     }
 
-    return EFI_MEDIA_CHANGED;
-  }
+    if (ChunkCount == 1) {
+      Cmd = IsRead ? MMC_CMD_READ_SINGLE_BLOCK : MMC_CMD_WRITE_SINGLE_BLOCK;
+    } else {
+      Cmd = IsRead ? MMC_CMD_READ_MULTIPLE_BLOCK : MMC_CMD_WRITE_MULTIPLE_BLOCK;
+    }
 
-  //
-  // No change, but check current state
-  //
-  if (!CurrentPresent) {
-    return EFI_NO_MEDIA;
+    Status = SdhciSendCommand (
+               Device,
+               Cmd,
+               CmdArg,
+               MMC_RSP_R1,
+               Response,
+               BufferPtr,
+               Device->BlockSize,
+               ChunkCount,
+               IsRead
+               );
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Lba        += ChunkCount;
+    BufferPtr  += (UINTN)ChunkCount * Device->BlockSize;
+    BlockCount -= ChunkCount;
   }
 
   return EFI_SUCCESS;
@@ -81,31 +94,60 @@ CheckMediaPresence (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcBlockIoReset (
+SdMmcGliBlockIoReset (
   IN EFI_BLOCK_IO_PROTOCOL  *This,
   IN BOOLEAN                ExtendedVerification
   )
 {
-  SD_MMC_CB_DEVICE  *Device;
-  EFI_STATUS        Status;
+  SD_MMC_GLI_DEVICE  *Device;
+  EFI_STATUS         Status;
 
-  Device = SD_MMC_CB_DEVICE_FROM_BLOCK_IO (This);
+  Device = SD_MMC_GLI_DEVICE_FROM_BLOCK_IO (This);
 
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: BlockIoReset\n"));
 
   //
   // Check media presence for removable media
   //
-  Status = CheckMediaPresence (Device);
-  if (Status == EFI_NO_MEDIA) {
-    DEBUG ((DEBUG_INFO, "SdMmcPciGli: Reset: No media present\n"));
-    return EFI_SUCCESS;  // Reset succeeded, but no media
+  Status = SdMmcPciGliDetectMedia (Device);
+  if ((Status == EFI_NO_MEDIA) || (Status == EFI_MEDIA_CHANGED)) {
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: Reset: media not ready (%r)\n", Status));
+    return EFI_SUCCESS;  // Reset succeeded, but no media or media just changed
   }
 
   //
-  // Reset the controller
+  // RESET_ALL clears clock, DMA mode, timeout, and vendor state. Re-init
+  // the host and card so later transfers still work.
   //
-  return SdhciReset (Device, SDHCI_RESET_ALL);
+  Status = SdhciInit (Device);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Reset: SdhciInit failed: %r\n", Status));
+    return EFI_DEVICE_ERROR;
+  }
+
+  if (Device->IsEMMC) {
+    Status = MmcStartup (Device);
+  } else {
+    Status = SdStartup (Device);
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Reset: card init failed: %r\n", Status));
+    Device->BlockIoMedia.MediaPresent = FALSE;
+    Device->TotalBlocks               = 0;
+    Device->BlockIoMedia.LastBlock    = 0;
+    if (!Device->IsEMMC) {
+      Device->MediaInitFailed = TRUE;
+    }
+
+    return EFI_DEVICE_ERROR;
+  }
+
+  Device->MediaInitFailed           = FALSE;
+  Device->BlockIoMedia.MediaPresent = TRUE;
+  Device->BlockIoMedia.BlockSize    = Device->BlockSize;
+  Device->BlockIoMedia.LastBlock    = (Device->TotalBlocks > 0) ? (Device->TotalBlocks - 1) : 0;
+  return EFI_SUCCESS;
 }
 
 /**
@@ -127,7 +169,7 @@ SdMmcDcBlockIoReset (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcBlockIoReadBlocks (
+SdMmcGliBlockIoReadBlocks (
   IN  EFI_BLOCK_IO_PROTOCOL  *This,
   IN  UINT32                 MediaId,
   IN  EFI_LBA                Lba,
@@ -135,19 +177,18 @@ SdMmcDcBlockIoReadBlocks (
   OUT VOID                   *Buffer
   )
 {
-  SD_MMC_CB_DEVICE  *Device;
+  SD_MMC_GLI_DEVICE  *Device;
   EFI_STATUS        Status;
   UINT32            BlockCount;
-  UINT32            Response[4];
 
-  Device = SD_MMC_CB_DEVICE_FROM_BLOCK_IO (This);
+  Device = SD_MMC_GLI_DEVICE_FROM_BLOCK_IO (This);
 
   DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: ReadBlocks LBA=%ld, BufferSize=%d\n", Lba, BufferSize));
 
   //
   // Check media presence (for removable media like SD cards)
   //
-  Status = CheckMediaPresence (Device);
+  Status = SdMmcPciGliDetectMedia (Device);
   if (Status == EFI_MEDIA_CHANGED) {
     return EFI_MEDIA_CHANGED;
   }
@@ -173,6 +214,12 @@ SdMmcDcBlockIoReadBlocks (
     return EFI_SUCCESS;
   }
 
+  if ((Device->BlockIoMedia.IoAlign > 0) &&
+      (((UINTN)Buffer & (Device->BlockIoMedia.IoAlign - 1)) != 0))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
   if (BufferSize % Device->BlockSize != 0) {
     return EFI_BAD_BUFFER_SIZE;
   }
@@ -189,47 +236,7 @@ SdMmcDcBlockIoReadBlocks (
             Lba, BlockCount, BufferSize));
   }
 
-  //
-  // Calculate command argument based on addressing mode
-  // High capacity: block addressing (LBA)
-  // Low capacity: byte addressing (LBA * block size)
-  //
-  UINT32 CmdArg;
-  if (Device->HighCapacity) {
-    CmdArg = (UINT32)Lba;
-  } else {
-    CmdArg = (UINT32)(Lba * Device->BlockSize);
-  }
-
-  //
-  // Use CMD17 (single block) or CMD18 (multiple blocks)
-  //
-  if (BlockCount == 1) {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_READ_SINGLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               1,
-               TRUE
-               );
-  } else {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_READ_MULTIPLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               BlockCount,
-               TRUE
-               );
-  }
-
+  Status = TransferBlocks (Device, Lba, BlockCount, Buffer, TRUE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Read failed: %r\n", Status));
     return EFI_DEVICE_ERROR;
@@ -259,7 +266,7 @@ SdMmcDcBlockIoReadBlocks (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcBlockIoWriteBlocks (
+SdMmcGliBlockIoWriteBlocks (
   IN EFI_BLOCK_IO_PROTOCOL  *This,
   IN UINT32                 MediaId,
   IN EFI_LBA                Lba,
@@ -267,17 +274,16 @@ SdMmcDcBlockIoWriteBlocks (
   IN VOID                   *Buffer
   )
 {
-  SD_MMC_CB_DEVICE  *Device;
+  SD_MMC_GLI_DEVICE  *Device;
   EFI_STATUS        Status;
   UINT32            BlockCount;
-  UINT32            Response[4];
 
-  Device = SD_MMC_CB_DEVICE_FROM_BLOCK_IO (This);
+  Device = SD_MMC_GLI_DEVICE_FROM_BLOCK_IO (This);
 
   //
   // Check media presence (for removable media like SD cards)
   //
-  Status = CheckMediaPresence (Device);
+  Status = SdMmcPciGliDetectMedia (Device);
   if (Status == EFI_MEDIA_CHANGED) {
     return EFI_MEDIA_CHANGED;
   }
@@ -303,6 +309,12 @@ SdMmcDcBlockIoWriteBlocks (
     return EFI_SUCCESS;
   }
 
+  if ((Device->BlockIoMedia.IoAlign > 0) &&
+      (((UINTN)Buffer & (Device->BlockIoMedia.IoAlign - 1)) != 0))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
   if (BufferSize % Device->BlockSize != 0) {
     return EFI_BAD_BUFFER_SIZE;
   }
@@ -319,53 +331,12 @@ SdMmcDcBlockIoWriteBlocks (
             Lba, BlockCount, BufferSize));
   }
 
-  //
-  // Calculate command argument based on addressing mode
-  // High capacity: block addressing (LBA)
-  // Low capacity: byte addressing (LBA * block size)
-  //
-  UINT32 CmdArg;
-  if (Device->HighCapacity) {
-    CmdArg = (UINT32)Lba;
-  } else {
-    CmdArg = (UINT32)(Lba * Device->BlockSize);
-  }
-
-  //
-  // Use CMD24 (single block) or CMD25 (multiple blocks)
-  //
-  if (BlockCount == 1) {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_WRITE_SINGLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               1,
-               FALSE
-               );
-  } else {
-    Status = SdhciSendCommand (
-               Device,
-               MMC_CMD_WRITE_MULTIPLE_BLOCK,
-               CmdArg,
-               MMC_RSP_R1,
-               Response,
-               Buffer,
-               Device->BlockSize,
-               BlockCount,
-               FALSE
-               );
-  }
-
+  Status = TransferBlocks (Device, Lba, BlockCount, Buffer, FALSE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Write failed: %r\n", Status));
     return EFI_DEVICE_ERROR;
   }
 
-  // DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: Write successful\n"));
   return EFI_SUCCESS;
 }
 
@@ -381,7 +352,7 @@ SdMmcDcBlockIoWriteBlocks (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcBlockIoFlushBlocks (
+SdMmcGliBlockIoFlushBlocks (
   IN EFI_BLOCK_IO_PROTOCOL  *This
   )
 {

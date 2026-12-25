@@ -26,17 +26,17 @@
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcDiskInfoInquiry (
+SdMmcGliDiskInfoInquiry (
   IN     EFI_DISK_INFO_PROTOCOL  *This,
   IN OUT VOID                    *InquiryData,
   IN OUT UINT32                  *InquiryDataSize
   )
 {
   EFI_STATUS        Status;
-  SD_MMC_CB_DEVICE  *Device;
+  SD_MMC_GLI_DEVICE  *Device;
   UINT32            RequiredSize;
 
-  Device = SD_MMC_CB_DEVICE_FROM_DISK_INFO (This);
+  Device = SD_MMC_GLI_DEVICE_FROM_DISK_INFO (This);
 
   if (Device->IsEMMC) {
     RequiredSize = sizeof (EMMC_CID);
@@ -74,7 +74,7 @@ SdMmcDcDiskInfoInquiry (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcDiskInfoIdentify (
+SdMmcGliDiskInfoIdentify (
   IN     EFI_DISK_INFO_PROTOCOL  *This,
   IN OUT VOID                    *IdentifyData,
   IN OUT UINT32                  *IdentifyDataSize
@@ -98,7 +98,7 @@ SdMmcDcDiskInfoIdentify (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcDiskInfoSenseData (
+SdMmcGliDiskInfoSenseData (
   IN     EFI_DISK_INFO_PROTOCOL  *This,
   IN OUT VOID                    *SenseData,
   IN OUT UINT32                  *SenseDataSize,
@@ -122,7 +122,7 @@ SdMmcDcDiskInfoSenseData (
 **/
 EFI_STATUS
 EFIAPI
-SdMmcDcDiskInfoWhichIde (
+SdMmcGliDiskInfoWhichIde (
   IN  EFI_DISK_INFO_PROTOCOL  *This,
   OUT UINT32                  *IdeChannel,
   OUT UINT32                  *IdeDevice

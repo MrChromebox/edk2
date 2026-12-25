@@ -1,5 +1,5 @@
 /** @file
-  GL9763E/GL9750/GL9755-specific initialization (ported from Depthcharge sdhci_gli.c)
+  Genesys Logic GL9750/GL9755/GL9763E vendor initialization.
 
   Copyright (c) 2025, Matt DeVillier. All rights reserved.
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -10,9 +10,11 @@
 
 /**
   Lock or unlock Genesys Logic vendor configuration registers.
-  Equivalent to Linux's gl9750_wt_on() / gl9750_wt_off().
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  GL9750 uses BAR MMIO at 0x800, matching Linux gl9750_wt_on/off().
+  GL9755 uses PCI config space at 0x800.
+
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
   @param[in] Lock    TRUE to lock, FALSE to unlock.
 
   @retval EFI_SUCCESS  Operation successful
@@ -21,28 +23,37 @@
 STATIC
 EFI_STATUS
 GliVendorConfigLockUnlock (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN BOOLEAN           Lock
   )
 {
   EFI_STATUS  Status;
   UINT32      Value;
 
-  Status = Device->PciIo->Pci.Read (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                GLI_CFG,
-                                1,
-                                &Value
-                                );
-  if (EFI_ERROR (Status)) {
-    return Status;
+  if (Device->IsGL9750) {
+    Value = SdhciReadl (Device, GLI_CFG);
+  } else {
+    Status = Device->PciIo->Pci.Read (
+                                  Device->PciIo,
+                                  EfiPciIoWidthUint32,
+                                  GLI_CFG,
+                                  1,
+                                  &Value
+                                  );
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
   }
 
   if (Lock) {
     Value &= ~GLI_CFG_EN;  // Clear CFG_EN to lock
   } else {
     Value |= GLI_CFG_EN;   // Set CFG_EN to unlock
+  }
+
+  if (Device->IsGL9750) {
+    SdhciWritel (Device, GLI_CFG, Value);
+    return EFI_SUCCESS;
   }
 
   Status = Device->PciIo->Pci.Write (
@@ -66,7 +77,7 @@ GliVendorConfigLockUnlock (
 **/
 EFI_STATUS
 Gl975xInit (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   EFI_STATUS  Status;
@@ -101,7 +112,7 @@ Gl975xInit (
                                   );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write GL9755 LTR: %r\n", Status));
-      return Status;
+      goto Lock;
     }
     Device->PciIo->Flush (Device->PciIo);
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 LTR configured = 0x%08X\n", Value));
@@ -118,7 +129,7 @@ Gl975xInit (
                                   );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PECONF: %r\n", Status));
-      return Status;
+      goto Lock;
     }
 
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 PECONF before = 0x%08X\n", Value));
@@ -135,7 +146,7 @@ Gl975xInit (
                                   );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write GL9755 PECONF: %r\n", Status));
-      return Status;
+      goto Lock;
     }
     Device->PciIo->Flush (Device->PciIo);
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 PECONF after = 0x%08X (LFCLK/DMACLK cleared)\n", Value));
@@ -153,7 +164,7 @@ Gl975xInit (
                                   );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 SerDes: %r\n", Status));
-      return Status;
+      goto Lock;
     }
 
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 SerDes before = 0x%08X\n", Value));
@@ -169,7 +180,7 @@ Gl975xInit (
                                   );
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write GL9755 SerDes: %r\n", Status));
-      return Status;
+      goto Lock;
     }
     Device->PciIo->Flush (Device->PciIo);
     DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 SerDes after = 0x%08X (SCP enabled)\n", Value));
@@ -177,82 +188,95 @@ Gl975xInit (
 
   //
   // Step 3: Configure CFG2 (ASPM L0s/L1 settings)
-  // Each GL variant uses a different register offset
+  // GL9750 CFG2 is BAR MMIO; GL9755 CFG2 is PCI config space.
   //
-  if (Device->IsGL9755) {
-    Cfg2Reg = GL9755_CFG2;
-  } else if (Device->IsGL9750) {
-    Cfg2Reg = GL9750_CFG2;
-  }
+  if (Device->IsGL9750) {
+    Value = SdhciReadl (Device, GL9750_CFG2);
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL9750 CFG2 before = 0x%08X\n", Value));
 
-  Status = Device->PciIo->Pci.Read (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                Cfg2Reg,
-                                1,
-                                &Value
-                                );
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read CFG2: %r\n", Status));
-    return Status;
-  }
-
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 (0x%03X) before = 0x%08X\n", Cfg2Reg, Value));
-
-  // Disable L0s support (all GL variants)
-  if (Device->IsGL9755) {
-    Value &= ~GL9755_CFG2_L0S_SUPPORT;  // Bit 6 for GL9755
-  } else if (Device->IsGL9750) {
-    Value &= ~GL9750_CFG2_L0S_SUPPORT;  // Bit 6 for GL9750
-  }
-
-  // Configure L1 latency
-  if (Device->IsGL9755) {
-    // GL9755: Set L1 exit latency to 64us (different format: two bit fields)
-    Value &= ~GL9755_CFG2_L1_LAT_MASK;
-    Value |= GL9755_CFG2_L1_LAT_64US;
-  } else {
-    // GL9750: Set L1 delay to 84us - single field
+    Value &= ~GL9750_CFG2_L0S_SUPPORT;
     Value &= ~GL9750_CFG2_L1DLY_MASK;
-    Value |= (GL9750_CFG2_L1DLY_84US << GL9750_CFG2_L1DLY_SHIFT);
+    Value |= (GL9750_CFG2_L1DLY_VALUE << GL9750_CFG2_L1DLY_SHIFT);
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL9750 CFG2 target = 0x%08X\n", Value));
+    SdhciWritel (Device, GL9750_CFG2, Value);
+    Value = SdhciReadl (Device, GL9750_CFG2);
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL9750 CFG2 after  = 0x%08X\n", Value));
+  } else if (Device->IsGL9755) {
+    Cfg2Reg = GL9755_CFG2;
+    Status  = Device->PciIo->Pci.Read (
+                                   Device->PciIo,
+                                   EfiPciIoWidthUint32,
+                                   Cfg2Reg,
+                                   1,
+                                   &Value
+                                   );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read CFG2: %r\n", Status));
+      goto Lock;
+    }
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 (0x%03X) before = 0x%08X\n", Cfg2Reg, Value));
+
+    Value &= ~GL9755_CFG2_L0S_SUPPORT;
+    Value &= ~GL9755_CFG2_L1DLY_MASK;
+    Value |= (GL9755_CFG2_L1DLY_VALUE << GL9755_CFG2_L1DLY_SHIFT);
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 target = 0x%08X\n", Value));
+
+    Status = Device->PciIo->Pci.Write (
+                                  Device->PciIo,
+                                  EfiPciIoWidthUint32,
+                                  Cfg2Reg,
+                                  1,
+                                  &Value
+                                  );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write CFG2: %r\n", Status));
+      goto Lock;
+    }
+
+    Device->PciIo->Flush (Device->PciIo);
+
+    Status = Device->PciIo->Pci.Read (
+                                  Device->PciIo,
+                                  EfiPciIoWidthUint32,
+                                  Cfg2Reg,
+                                  1,
+                                  &Value
+                                  );
+
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 after  = 0x%08X\n", Value));
   }
 
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 target = 0x%08X\n", Value));
-
-  Status = Device->PciIo->Pci.Write (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                Cfg2Reg,
-                                1,
-                                &Value
-                                );
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write CFG2: %r\n", Status));
-    return Status;
+  //
+  // GL9750: clear R_OSRC_LMT to avoid DMA write corruption (Linux gli_set_9750).
+  // Vendor config is still unlocked here.
+  //
+  if (Device->IsGL9750) {
+    Value  = SdhciReadl (Device, GL9750_GM_BURST_SIZE);
+    Value &= ~GL9750_GM_BURST_SIZE_R_OSRC_LMT;
+    SdhciWritel (Device, GL9750_GM_BURST_SIZE, Value);
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9750 R_OSRC_LMT cleared\n"));
   }
-  Device->PciIo->Flush (Device->PciIo);
-
-  // Read back to verify
-  Status = Device->PciIo->Pci.Read (
-                                Device->PciIo,
-                                EfiPciIoWidthUint32,
-                                Cfg2Reg,
-                                1,
-                                &Value
-                                );
-
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL CFG2 after  = 0x%08X\n", Value));
 
   //
   // Step 4: LOCK vendor config registers
   //
-  Status = GliVendorConfigLockUnlock (Device, TRUE);
+Lock:
+  if (EFI_ERROR (GliVendorConfigLockUnlock (Device, TRUE))) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to lock vendor config\n"));
+    if (!EFI_ERROR (Status)) {
+      Status = EFI_DEVICE_ERROR;
+    }
+  } else {
+    Device->PciIo->Flush (Device->PciIo);
+    DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL vendor config LOCKED\n"));
+  }
+
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to lock vendor config: %r\n", Status));
     return Status;
   }
-  Device->PciIo->Flush (Device->PciIo);
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: GL vendor config LOCKED\n"));
 
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: Genesys Logic vendor init complete\n"));
 
@@ -260,15 +284,192 @@ Gl975xInit (
 }
 
 /**
+  Set GL9763E vendor header space access mode.
+
+  @param[in] Device  Device context
+  @param[in] Mode    GL9763E_VHS_REV_W or GL9763E_VHS_REV_R
+
+  @retval EFI_SUCCESS  Mode programmed
+  @retval Others       PCI I/O error
+**/
+STATIC
+EFI_STATUS
+Gl9763eSetVhsMode (
+  IN SD_MMC_GLI_DEVICE  *Device,
+  IN UINT32            Mode
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Value;
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_VHS,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Value &= ~GL9763E_VHS_REV;
+  Value |= (Mode << GL9763E_VHS_REV_SHIFT);
+
+  return Device->PciIo->Pci.Write (
+                             Device->PciIo,
+                             EfiPciIoWidthUint32,
+                             GL9763E_VHS,
+                             1,
+                             &Value
+                             );
+}
+
+/**
+  Initialize GL9763E vendor registers.
+  Based on Linux gl9763e_hw_setting() and coreboot gl9763e_init().
+
+  @param[in] Device  Device context
+
+  @retval EFI_SUCCESS  Initialization successful
+  @retval Others       PCI I/O error
+**/
+EFI_STATUS
+Gl9763eInit (
+  IN SD_MMC_GLI_DEVICE  *Device
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Value;
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9763E vendor init start\n"));
+
+  Status = Gl9763eSetVhsMode (Device, GL9763E_VHS_REV_W);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to unlock GL9763E VHS: %r\n", Status));
+    return Status;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_SCR,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value |= GL9763E_SCR_AXI_REQ;
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_SCR,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_MMC_CTRL,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value &= ~GL9763E_HS400_SLOW;
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_MMC_CTRL,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CFG2,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value &= ~GL9763E_CFG2_L1DLY_MASK;
+  Value |= (GL9763E_CFG2_L1DLY_VALUE << GL9763E_CFG2_L1DLY_SHIFT);
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CFG2,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Status = Device->PciIo->Pci.Read (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CLKRXDLY,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Value &= ~GL9763E_HS400_RXDLY_MASK;
+  Value |= (GL9763E_HS400_RXDLY_VALUE << GL9763E_HS400_RXDLY_SHIFT);
+  Status = Device->PciIo->Pci.Write (
+                                Device->PciIo,
+                                EfiPciIoWidthUint32,
+                                GL9763E_CLKRXDLY,
+                                1,
+                                &Value
+                                );
+  if (EFI_ERROR (Status)) {
+    goto RestoreVhs;
+  }
+
+  Device->PciIo->Flush (Device->PciIo);
+
+RestoreVhs:
+  if (EFI_ERROR (Gl9763eSetVhsMode (Device, GL9763E_VHS_REV_R)) && !EFI_ERROR (Status)) {
+    Status = EFI_DEVICE_ERROR;
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: GL9763E vendor init failed: %r\n", Status));
+    return Status;
+  }
+
+  DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9763E vendor init complete\n"));
+  return EFI_SUCCESS;
+}
+
+/**
   Enable or disable Enhanced Strobe for HS400-ES mode.
-  Based on Depthcharge's gl9763e_set_ios().
+  Matches the GL9763E Enhanced Strobe control bit.
 
   @param[in] Device  Device context
   @param[in] Enable  TRUE to enable Enhanced Strobe, FALSE to disable
 **/
 VOID
 Gl9763eSetEnhancedStrobe (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN BOOLEAN           Enable
   )
 {
@@ -296,7 +497,7 @@ Gl9763eSetEnhancedStrobe (
 /**
   Check if GL9750 SSC (Spread Spectrum Clocking) is enabled.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 
   @retval TRUE   SSC is enabled.
   @retval FALSE  SSC is disabled.
@@ -304,36 +505,40 @@ Gl9763eSetEnhancedStrobe (
 STATIC
 BOOLEAN
 Gl9750SscEnable (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   UINT32  Misc;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Misc = SdhciReadl (Device, GL9750_MISC);
+  GliVendorConfigLockUnlock (Device, TRUE);
   return (Misc & GL9750_MISC_SSC_OFF) == 0;  // SSC enabled if bit is NOT set
 }
 
 /**
   Disable GL9750 SSC PLL before clock change.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9750DisableSscPll (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   UINT32  Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Pll = SdhciReadl (Device, GL9750_PLL);
   Pll &= ~(GL9750_PLL_DIR | GL9750_PLLSSC_EN);
   SdhciWritel (Device, GL9750_PLL, Pll);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
   Set GL9750 SSC (Spread Spectrum Clocking) parameters.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
   @param[in] Enable  Enable or disable SSC.
   @param[in] Step    SSC step value.
   @param[in] Ppm     SSC PPM (parts per million) value.
@@ -341,7 +546,7 @@ Gl9750DisableSscPll (
 STATIC
 VOID
 Gl9750SetSsc (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN BOOLEAN           Enable,
   IN UINT8             Step,
   IN UINT16            Ppm
@@ -350,6 +555,7 @@ Gl9750SetSsc (
   UINT32  Pll;
   UINT32  Ssc;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Pll = SdhciReadl (Device, GL9750_PLL);
   Ssc = SdhciReadl (Device, GL9750_PLLSSC);
 
@@ -361,12 +567,13 @@ Gl9750SetSsc (
 
   SdhciWritel (Device, GL9750_PLLSSC, Ssc);
   SdhciWritel (Device, GL9750_PLL, Pll);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
   Set GL9750 PLL divider parameters.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
   @param[in] Dir     PLL direction.
   @param[in] Ldiv    PLL loop divider.
   @param[in] Pdiv    PLL P divider.
@@ -374,7 +581,7 @@ Gl9750SetSsc (
 STATIC
 VOID
 Gl9750SetPll (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN UINT8             Dir,
   IN UINT16            Ldiv,
   IN UINT8             Pdiv
@@ -382,12 +589,14 @@ Gl9750SetPll (
 {
   UINT32  Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Pll = SdhciReadl (Device, GL9750_PLL);
 
   Pll &= ~(GL9750_PLL_LDIV | GL9750_PLL_PDIV | GL9750_PLL_DIR);
   Pll |= ((UINT32)Ldiv & 0x3FF) | (((UINT32)Pdiv & 0x7) << 12) | (Dir ? GL9750_PLL_DIR : 0);
 
   SdhciWritel (Device, GL9750_PLL, Pll);
+  GliVendorConfigLockUnlock (Device, TRUE);
 
   // Wait for PLL to stabilize
   gBS->Stall (1000);  // 1ms
@@ -396,11 +605,11 @@ Gl9750SetPll (
 /**
   Configure GL9750 PLL for 205 MHz (SDR104).
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9750SetSscPll205Mhz (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   BOOLEAN  Enable;
@@ -419,11 +628,11 @@ Gl9750SetSscPll205Mhz (
 /**
   Configure GL9750 PLL for 100 MHz (SDR50).
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9750SetSscPll100Mhz (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   BOOLEAN  Enable;
@@ -442,11 +651,11 @@ Gl9750SetSscPll100Mhz (
 /**
   Configure GL9750 PLL for 50 MHz (High Speed).
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9750SetSscPll50Mhz (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   BOOLEAN  Enable;
@@ -466,11 +675,11 @@ Gl9750SetSscPll50Mhz (
   Configure GL9750 tuning parameters for SDR104 mode.
   Based on Linux driver's gli_set_9750() function.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9750SetupTuning (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   UINT32  DrivingValue;
@@ -487,53 +696,53 @@ Gl9750SetupTuning (
   GliVendorConfigLockUnlock (Device, FALSE);
 
   // Read current values
-  DrivingValue = SdhciReadl (Device, 0x860);  // SDHCI_GLI_9750_DRIVING
-  SwCtrlValue = SdhciReadl (Device, 0x874);  // SDHCI_GLI_9750_SW_CTRL
-  MiscValue = SdhciReadl (Device, GL9750_MISC);
-  ParameterValue = SdhciReadl (Device, 0x544);  // SDHCI_GLI_9750_TUNING_PARAMETERS
-  ControlValue = SdhciReadl (Device, 0x540);  // SDHCI_GLI_9750_TUNING_CONTROL
+  DrivingValue   = SdhciReadl (Device, GL9750_DRIVING);
+  SwCtrlValue    = SdhciReadl (Device, GL9750_SW_CTRL);
+  MiscValue      = SdhciReadl (Device, GL9750_MISC);
+  ParameterValue = SdhciReadl (Device, GL9750_TUNING_PARAMETERS);
+  ControlValue   = SdhciReadl (Device, GL9750_TUNING_CONTROL);
 
   // Configure driving values
-  DrivingValue &= ~0x0FFF;  // Clear DRIVING_1
-  DrivingValue &= ~0x0C000000;  // Clear DRIVING_2
-  DrivingValue |= 0xFFF;  // DRIVING_1 = 0xFFF
-  DrivingValue |= 0x0C000000;  // DRIVING_2 = 0x3
-  DrivingValue &= ~0x1A000000;  // Clear SEL_1, SEL_2, ALL_RST
-  DrivingValue |= 0x80000000;  // Set SEL_2
-  SdhciWritel (Device, 0x860, DrivingValue);
+  DrivingValue &= ~GL9750_DRIVING_1;
+  DrivingValue &= ~GL9750_DRIVING_2;
+  DrivingValue |= GL9750_DRIVING_1_VALUE;
+  DrivingValue |= (GL9750_DRIVING_2_VALUE << GL9750_DRIVING_2_SHIFT);
+  DrivingValue &= ~(GL9750_SEL_1 | GL9750_SEL_2 | GL9750_ALL_RST);
+  DrivingValue |= GL9750_SEL_2;
+  SdhciWritel (Device, GL9750_DRIVING, DrivingValue);
 
   // Configure switch control
-  SwCtrlValue &= ~0xC0;  // Clear SW_CTRL_4
-  SwCtrlValue |= 0xC0;  // SW_CTRL_4 = 0x3
-  SdhciWritel (Device, 0x874, SwCtrlValue);
+  SwCtrlValue &= ~GL9750_SW_CTRL_4;
+  SwCtrlValue |= (GL9750_SW_CTRL_4_VALUE << GL9750_SW_CTRL_4_SHIFT);
+  SdhciWritel (Device, GL9750_SW_CTRL, SwCtrlValue);
 
   // Configure PLL tuning parameters
   PllValue = SdhciReadl (Device, GL9750_PLL);
-  PllValue &= ~0x00800000;  // Clear TX2_INV
-  PllValue &= ~0x00700000;  // Clear TX2_DLY
-  PllValue |= 0x00800000;  // TX2_INV = 1
+  PllValue &= ~GL9750_PLL_TX2_INV;
+  PllValue &= ~GL9750_PLL_TX2_DLY;
+  PllValue |= GL9750_PLL_TX2_INV;
   // TX2_DLY = 0 (already cleared)
   SdhciWritel (Device, GL9750_PLL, PllValue);
 
   // Configure MISC tuning parameters
-  MiscValue &= ~0x04;  // Clear TX1_INV
-  MiscValue &= ~0x08;  // Clear RX_INV
-  MiscValue &= ~0x70;  // Clear TX1_DLY
+  MiscValue &= ~GL9750_MISC_TX1_INV;
+  MiscValue &= ~GL9750_MISC_RX_INV;
+  MiscValue &= ~GL9750_MISC_TX1_DLY;
   // TX1_INV = 0 (already cleared)
   // RX_INV = 0 (already cleared)
-  MiscValue |= 0x50;  // TX1_DLY = 0x5
+  MiscValue |= (GL9750_MISC_TX1_DLY_VALUE << GL9750_MISC_TX1_DLY_SHIFT);
   SdhciWritel (Device, GL9750_MISC, MiscValue);
 
   // Configure tuning parameters
-  ParameterValue &= ~0x07;  // Clear RX_DLY
-  ParameterValue |= 0x01;  // RX_DLY = 0x1
-  SdhciWritel (Device, 0x544, ParameterValue);
+  ParameterValue &= ~GL9750_TUNING_PARAMETERS_RX_DLY;
+  ParameterValue |= GL9750_TUNING_PARAMETERS_RX_DLY_VALUE;
+  SdhciWritel (Device, GL9750_TUNING_PARAMETERS, ParameterValue);
 
-  // Configure tuning control
-  ControlValue &= ~0x10;  // Clear GLITCH_1
-  ControlValue &= ~0x180000;  // Clear GLITCH_2
-  ControlValue |= 0x10;  // GLITCH_1 = 1
-  ControlValue |= 0x100000;  // GLITCH_2 = 0x2
+  // Configure tuning control. GLITCH_1 is BIT16; BIT4 is TUNING_CONTROL_EN.
+  ControlValue &= ~GL9750_TUNING_CONTROL_GLITCH_1;
+  ControlValue &= ~GL9750_TUNING_CONTROL_GLITCH_2;
+  ControlValue |= GL9750_TUNING_CONTROL_GLITCH_1;
+  ControlValue |= (GL9750_TUNING_CONTROL_GLITCH_2_VALUE << GL9750_TUNING_CONTROL_GLITCH_2_SHIFT);
 
   // Disable tuned clk
   Ctrl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
@@ -541,16 +750,16 @@ Gl9750SetupTuning (
   SdhciWritew (Device, SDHCI_HOST_CONTROL2, Ctrl2);
 
   // Enable tuning parameters control
-  ControlValue &= ~0x10;  // Clear TUNING_CONTROL_EN
-  ControlValue |= 0x10;  // TUNING_CONTROL_EN = 1
-  SdhciWritel (Device, 0x540, ControlValue);
+  ControlValue &= ~GL9750_TUNING_CONTROL_EN;
+  ControlValue |= GL9750_TUNING_CONTROL_EN;
+  SdhciWritel (Device, GL9750_TUNING_CONTROL, ControlValue);
 
   // Write tuning parameters
-  SdhciWritel (Device, 0x544, ParameterValue);
+  SdhciWritel (Device, GL9750_TUNING_PARAMETERS, ParameterValue);
 
   // Disable tuning parameters control
-  ControlValue &= ~0x10;  // Clear TUNING_CONTROL_EN
-  SdhciWritel (Device, 0x540, ControlValue);
+  ControlValue &= ~GL9750_TUNING_CONTROL_EN;
+  SdhciWritel (Device, GL9750_TUNING_CONTROL, ControlValue);
 
   // Clear tuned clk
   Ctrl2 = SdhciReadw (Device, SDHCI_HOST_CONTROL2);
@@ -563,11 +772,64 @@ Gl9750SetupTuning (
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9750 tuning parameters configured\n"));
 }
 
+/**
+  Set GL9750 RX clock inversion for SDR104 tuning.
+
+  Linux gli_set_9750_rx_inv() tries RX_INV off, then on, and keeps the
+  first pass that produces a tuned sampling clock.
+
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
+  @param[in] Enable  TRUE to invert the RX clock.
+**/
+VOID
+Gl9750SetRxInv (
+  IN SD_MMC_GLI_DEVICE  *Device,
+  IN BOOLEAN           Enable
+  )
+{
+  UINT32  MiscValue;
+
+  GliVendorConfigLockUnlock (Device, FALSE);
+  MiscValue  = SdhciReadl (Device, GL9750_MISC);
+  MiscValue &= ~GL9750_MISC_RX_INV;
+  if (Enable) {
+    MiscValue |= GL9750_MISC_RX_INV;
+  }
+
+  SdhciWritel (Device, GL9750_MISC, MiscValue);
+  GliVendorConfigLockUnlock (Device, TRUE);
+}
+
+/**
+  Clear GL9750 R_OSRC_LMT after a controller reset.
+
+  Linux re-applies this on every GL9750 SDHCI reset because the default
+  burst limit can return and corrupt DMA writes.
+
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
+**/
+VOID
+Gl9750ClearReadBurstLimit (
+  IN SD_MMC_GLI_DEVICE  *Device
+  )
+{
+  UINT32  Burst;
+
+  if (!Device->IsGL9750) {
+    return;
+  }
+
+  GliVendorConfigLockUnlock (Device, FALSE);
+  Burst  = SdhciReadl (Device, GL9750_GM_BURST_SIZE);
+  Burst &= ~GL9750_GM_BURST_SIZE_R_OSRC_LMT;
+  SdhciWritel (Device, GL9750_GM_BURST_SIZE, Burst);
+  GliVendorConfigLockUnlock (Device, TRUE);
+}
 
 /**
   Check if GL9755 SSC (Spread Spectrum Clocking) is enabled.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 
   @retval TRUE   SSC is enabled.
   @retval FALSE  SSC is disabled.
@@ -575,12 +837,13 @@ Gl9750SetupTuning (
 STATIC
 BOOLEAN
 Gl9755SscEnable (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   EFI_STATUS  Status;
   UINT32      Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -588,6 +851,7 @@ Gl9755SscEnable (
                                 1,
                                 &Pll
                                 );
+  GliVendorConfigLockUnlock (Device, TRUE);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "SdMmcPciGli: Failed to read GL9755 PLL register: %r\n", Status));
     return FALSE;
@@ -599,16 +863,17 @@ Gl9755SscEnable (
 /**
   Disable GL9755 SSC PLL before clock change.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9755DisableSscPll (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   EFI_STATUS  Status;
   UINT32      Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -618,6 +883,7 @@ Gl9755DisableSscPll (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -633,16 +899,18 @@ Gl9755DisableSscPll (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to disable GL9755 PLL SSC: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
   Device->PciIo->Flush (Device->PciIo);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
   Set GL9755 SSC (Spread Spectrum Clocking) parameters.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
   @param[in] Enable  Enable or disable SSC.
   @param[in] Step    SSC step value.
   @param[in] Ppm     SSC PPM (parts per million) value.
@@ -650,7 +918,7 @@ Gl9755DisableSscPll (
 STATIC
 VOID
 Gl9755SetSsc (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN BOOLEAN           Enable,
   IN UINT8             Step,
   IN UINT16            Ppm
@@ -660,6 +928,7 @@ Gl9755SetSsc (
   UINT32      Pll;
   UINT32      Ssc;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -669,6 +938,7 @@ Gl9755SetSsc (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -684,6 +954,7 @@ Gl9755SetSsc (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to write GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -696,6 +967,7 @@ Gl9755SetSsc (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLLSSC: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -727,12 +999,13 @@ Gl9755SetSsc (
   }
 
   Device->PciIo->Flush (Device->PciIo);
+  GliVendorConfigLockUnlock (Device, TRUE);
 }
 
 /**
   Set GL9755 PLL divider parameters.
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
   @param[in] Dir     PLL direction.
   @param[in] Ldiv    PLL loop divider.
   @param[in] Pdiv    PLL P divider.
@@ -740,7 +1013,7 @@ Gl9755SetSsc (
 STATIC
 VOID
 Gl9755SetPll (
-  IN SD_MMC_CB_DEVICE  *Device,
+  IN SD_MMC_GLI_DEVICE  *Device,
   IN UINT8             Dir,
   IN UINT16            Ldiv,
   IN UINT8             Pdiv
@@ -749,6 +1022,7 @@ Gl9755SetPll (
   EFI_STATUS  Status;
   UINT32      Pll;
 
+  GliVendorConfigLockUnlock (Device, FALSE);
   Status = Device->PciIo->Pci.Read (
                                 Device->PciIo,
                                 EfiPciIoWidthUint32,
@@ -758,6 +1032,7 @@ Gl9755SetPll (
                                 );
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read GL9755 PLL: %r\n", Status));
+    GliVendorConfigLockUnlock (Device, TRUE);
     return;
   }
 
@@ -776,6 +1051,7 @@ Gl9755SetPll (
   }
 
   Device->PciIo->Flush (Device->PciIo);
+  GliVendorConfigLockUnlock (Device, TRUE);
 
   // Wait for PLL to stabilize (per Linux kernel)
   gBS->Stall (1000);  // 1ms
@@ -784,11 +1060,11 @@ Gl9755SetPll (
 /**
   Configure GL9755 PLL for 205 MHz (SDR104).
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9755SetSscPll205Mhz (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   BOOLEAN  Enable;
@@ -807,11 +1083,11 @@ Gl9755SetSscPll205Mhz (
 /**
   Configure GL9755 PLL for 100 MHz (SDR50).
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9755SetSscPll100Mhz (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   BOOLEAN  Enable;
@@ -830,11 +1106,11 @@ Gl9755SetSscPll100Mhz (
 /**
   Configure GL9755 PLL for 50 MHz (High Speed).
 
-  @param[in] Device  Pointer to SD_MMC_CB_DEVICE structure.
+  @param[in] Device  Pointer to SD_MMC_GLI_DEVICE structure.
 **/
 VOID
 Gl9755SetSscPll50Mhz (
-  IN SD_MMC_CB_DEVICE  *Device
+  IN SD_MMC_GLI_DEVICE  *Device
   )
 {
   BOOLEAN  Enable;

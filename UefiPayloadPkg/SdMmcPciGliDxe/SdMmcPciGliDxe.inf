@@ -2,8 +2,8 @@
 #  Genesys Logic SD/MMC PCI Host Controller Driver
 #  Specialized SDHCI driver for GL9750/GL9755/GL9763E controllers
 #
-#  This driver implements Depthcharge's proven SDHCI/MMC stack combined with
-#  coreboot's vendor-specific register programming for Genesys Logic controllers.
+#  This driver implements a polled SDHCI/MMC stack with Genesys Logic
+#  vendor-specific register programming.
 #
 #  Supported controllers:
 #  - GL9763E (0xe763) - eMMC with HS400-ES support
