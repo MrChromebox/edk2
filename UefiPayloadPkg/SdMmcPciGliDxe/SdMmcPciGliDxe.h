@@ -24,6 +24,7 @@
 #include <Library/DebugLib.h>
 #include <Library/DevicePathLib.h>
 #include <IndustryStandard/Pci.h>
+#include <IndustryStandard/Acpi.h>
 #include <IndustryStandard/Emmc.h>
 #include <IndustryStandard/Sd.h>
 

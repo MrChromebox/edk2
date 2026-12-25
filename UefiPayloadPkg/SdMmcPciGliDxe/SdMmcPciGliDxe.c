@@ -14,7 +14,6 @@
 //
 #define PCI_CLASS_SYSTEM_PERIPHERAL  0x08
 #define PCI_SUBCLASS_SD_HOST_CONTROLLER  0x05
-#define PCI_BASE_ADDRESSREG_OFFSET  0x10
 
 EFI_DRIVER_BINDING_PROTOCOL gSdMmcPciGliDriverBinding = {
   SdMmcPciGliDriverBindingSupported,
@@ -262,16 +261,16 @@ SdMmcPciGliDriverBindingStart (
   IN EFI_DEVICE_PATH_PROTOCOL     *RemainingDevicePath
   )
 {
-  EFI_STATUS               Status;
-  SD_MMC_CB_DEVICE         *Device;
-  EFI_PCI_IO_PROTOCOL      *PciIo;
-  UINT64                   Supports;
-  UINTN                    MmioBase;
-  PCI_TYPE00               PciData;
-  UINT32                   SlotType;
-  EFI_DEVICE_PATH_PROTOCOL *NewDevicePath;
-  EMMC_DEVICE_PATH         EmmcNode;
-  SD_DEVICE_PATH           SdNode;
+  EFI_STATUS                         Status;
+  SD_MMC_CB_DEVICE                   *Device;
+  EFI_PCI_IO_PROTOCOL                *PciIo;
+  UINT64                             Supports;
+  EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR  *BarDesc;
+  PCI_TYPE00                         PciData;
+  UINT32                             SlotType;
+  EFI_DEVICE_PATH_PROTOCOL           *NewDevicePath;
+  EMMC_DEVICE_PATH                   EmmcNode;
+  SD_DEVICE_PATH                     SdNode;
 
   DEBUG ((DEBUG_INFO, "SdMmcPciGli: DriverBindingStart called\n"));
 
@@ -381,33 +380,34 @@ SdMmcPciGliDriverBindingStart (
   }
 
   //
-  // Get BAR0 (MMIO base) - Read directly from PCI config space
+  // Get the BAR0 host address from PciIo. This returns the full
+  // mapped address for both 32-bit and 64-bit memory BARs.
   //
-  Status = PciIo->Pci.Read (
-                        PciIo,
-                        EfiPciIoWidthUint32,
-                        PCI_BASE_ADDRESSREG_OFFSET,
-                        1,
-                        &MmioBase
-                        );
+  BarDesc = NULL;
+  Status  = PciIo->GetBarAttributes (
+                     PciIo,
+                     0,
+                     NULL,
+                     (VOID **)&BarDesc
+                     );
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to read BAR0: %r\n", Status));
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: Failed to get BAR0 attributes: %r\n", Status));
     goto Error;
   }
 
-  //
-  // Clear lower bits (memory type flags - bit 0=Memory Space Indicator, bits 1-2=Type, bit 3=Prefetchable)
-  //
-  MmioBase &= ~0xFULL;
-
-  if (MmioBase == 0) {
-    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: BAR0 is not assigned!\n"));
+  if ((BarDesc->Desc != ACPI_ADDRESS_SPACE_DESCRIPTOR) ||
+      (BarDesc->ResType != ACPI_ADDRESS_SPACE_TYPE_MEM) ||
+      (BarDesc->AddrRangeMin == 0))
+  {
+    DEBUG ((DEBUG_ERROR, "SdMmcPciGli: BAR0 is not a usable memory BAR\n"));
+    FreePool (BarDesc);
     Status = EFI_DEVICE_ERROR;
     goto Error;
   }
 
-  Device->MmioBase = (VOID *)MmioBase;
-  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: MMIO Base = 0x%016lx\n", (UINT64)MmioBase));
+  Device->MmioBase = (VOID *)(UINTN)BarDesc->AddrRangeMin;
+  DEBUG ((DEBUG_VERBOSE, "SdMmcPciGli: MMIO Base = 0x%016lx\n", BarDesc->AddrRangeMin));
+  FreePool (BarDesc);
 
   //
   // Read controller version and capabilities
