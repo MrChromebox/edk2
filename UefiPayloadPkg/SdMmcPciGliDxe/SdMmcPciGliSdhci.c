@@ -95,6 +95,7 @@ SdhciSetClock (
   )
 {
   UINT32   Div;
+  UINT32   TotalDiv;
   UINT16   ClkReg;
   UINT32   Timeout;
   UINT32   ActualClock;
@@ -124,30 +125,32 @@ SdhciSetClock (
   }
 
   //
-  // Calculate divisor (SDHCI 3.0 spec: Actual Clock = Base Clock / (2 * Div))
-  // Div = 0 means no division (full speed)
-  // Note: Calculate BEFORE PLL programming (Linux does this)
+  // Calculate the SDHCI 3.0 divider. Hardware divides by 2 * N, and
+  // N = 0 selects the base clock. Search even total divisors, then
+  // store N = TotalDiv / 2. This driver programs the 8-bit N field,
+  // so the largest total divisor is 510.
   //
-  Div = 0;
-  ActualClock = Clock;
+  Div           = 0;
+  ActualClock   = Clock;
   PllProgrammed = FALSE;
 
   if (Device->ClockBase > 0) {
-    for (Div = 1; Div < 256; Div++) {
-      if ((Device->ClockBase / (2 * Div)) <= Clock) {
-        break;
-      }
-    }
-    if (Div == 256) {
-      Div = 255;
-    }
-    Div >>= 1;
-
-    // Calculate actual clock (before PLL programming)
-    if (Div == 0) {
+    if (Device->ClockBase <= Clock) {
+      Div         = 0;
       ActualClock = Device->ClockBase;
     } else {
-      ActualClock = Device->ClockBase / (2 * Div);
+      for (TotalDiv = 2; TotalDiv < 512; TotalDiv += 2) {
+        if ((Device->ClockBase / TotalDiv) <= Clock) {
+          break;
+        }
+      }
+
+      if (TotalDiv > 510) {
+        TotalDiv = 510;
+      }
+
+      Div         = TotalDiv >> 1;
+      ActualClock = Device->ClockBase / TotalDiv;
     }
   }
 
