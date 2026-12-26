@@ -82,6 +82,8 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gSdMmcPciGliDriverBinding;
 #define  SDHCI_POWER_180            0x0A
 #define  SDHCI_POWER_300            0x0C
 #define  SDHCI_POWER_330            0x0E
+#define  SDHCI_VDD2_POWER_ON        BIT4
+#define  SDHCI_VDD2_POWER_180       (BIT5 | BIT7)
 
 #define SDHCI_CLOCK_CONTROL         0x2C
 #define  SDHCI_DIVIDER_SHIFT        8

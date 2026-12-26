@@ -956,8 +956,21 @@ SdhciInit (
   } else {
     PowerMode |= SDHCI_POWER_330;
   }
-  SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
-  gBS->Stall (10000);  // 10ms for power to stabilize
+
+  //
+  // GL9755 Linux path: enable VDD first, then VDD2 at 1.8V.
+  //
+  if (Device->IsGL9755) {
+    SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
+    gBS->Stall (5000);
+    PowerMode |= SDHCI_VDD2_POWER_ON | SDHCI_VDD2_POWER_180;
+    SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
+    gBS->Stall (5000);
+    DEBUG ((DEBUG_INFO, "SdMmcPciGli: GL9755 power on VDD+VDD2 = 0x%02x\n", PowerMode));
+  } else {
+    SdhciWriteb (Device, SDHCI_POWER_CONTROL, PowerMode);
+    gBS->Stall (10000);  // 10ms for power to stabilize
+  }
 
   //
   // For eMMC, enable 1.8V signaling in HOST_CONTROL2 (matches depthcharge)
