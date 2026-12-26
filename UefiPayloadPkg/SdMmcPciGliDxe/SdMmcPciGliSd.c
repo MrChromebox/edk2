@@ -204,7 +204,7 @@ SdCardIsPresent (
   return TRUE;
 }
 
-#define SD_UHS_VOLTAGE_RETRIES  3
+#define SD_UHS_VOLTAGE_RETRIES  10
 
 /**
   Switch an SD card from 3.3V to 1.8V signaling.
