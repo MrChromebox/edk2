@@ -790,6 +790,8 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdUse1GPageTable|TRUE
   gUefiPayloadPkgTokenSpaceGuid.PcdHandOffFdtEnable|$(HAND_OFF_FDT_ENABLE)
 
+  # APs may not be in wait-for-SIPI at handoff, so send INIT first
+  gUefiCpuPkgTokenSpaceGuid.PcdFirstTimeWakeUpAPsBySipi|FALSE
 !if $(LVGL_ENABLE) == TRUE
   #
   # LvglDisplayEngineDxe chrome overrides.
