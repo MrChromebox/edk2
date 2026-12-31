@@ -23,6 +23,130 @@ DEVICE_MANAGER_CALLBACK_DATA  gDeviceManagerPrivate = {
 
 EFI_GUID  mDeviceManagerGuid = DEVICE_MANAGER_FORMSET_GUID;
 
+STATIC EFI_GUID  mCfrSetupMenuFormSetGuid = {
+  0x93E6FCD9, 0x8E17, 0x43DF, { 0xB7, 0xF0, 0x91, 0x3E, 0x58, 0xB1, 0xA7, 0x89 }
+};
+
+/**
+  Promote populated top-level CFR sub-forms (FormId 0x0100..0x010F) directly
+  into System Configuration so users do not traverse an intermediate
+  "Platform Setup Menu" wrapper.
+
+  @return Number of sub-form GotoEx opcodes emitted.
+**/
+STATIC
+UINTN
+DmEmitFlattenedCfrSubForms (
+  IN VOID            *StartOpCodeHandle,
+  IN EFI_HII_HANDLE  DmHiiHandle,
+  IN EFI_HII_HANDLE  CfrHiiHandle,
+  IN EFI_GUID        *FormSetGuid,
+  IN EFI_STRING_ID   HelpToken,
+  IN EFI_STRING_ID   DevicePathId,
+  IN UINTN           HandleIndex
+  )
+{
+  EFI_STATUS                   Status;
+  UINTN                        PkgListSize;
+  EFI_HII_PACKAGE_LIST_HEADER  *PkgList;
+  EFI_HII_PACKAGE_HEADER       *PkgHdr;
+  UINT8                        *PkgEnd;
+  UINT8                        *IfrPtr;
+  UINT8                        *IfrEnd;
+  EFI_IFR_OP_HEADER            *OpHdr;
+  EFI_IFR_FORM                 *FormOp;
+  CHAR16                       *SubTitle;
+  EFI_STRING_ID                SubToken;
+  UINTN                        SubCount;
+
+  PkgListSize = 0;
+  PkgList     = NULL;
+  SubCount    = 0;
+
+  Status = gHiiDatabase->ExportPackageLists (
+                           gHiiDatabase,
+                           CfrHiiHandle,
+                           &PkgListSize,
+                           PkgList
+                           );
+  if (Status != EFI_BUFFER_TOO_SMALL) {
+    return 0;
+  }
+
+  PkgList = AllocatePool (PkgListSize);
+  if (PkgList == NULL) {
+    return 0;
+  }
+
+  Status = gHiiDatabase->ExportPackageLists (
+                           gHiiDatabase,
+                           CfrHiiHandle,
+                           &PkgListSize,
+                           PkgList
+                           );
+  if (EFI_ERROR (Status) || (PkgList->PackageLength <= sizeof (EFI_HII_PACKAGE_LIST_HEADER))) {
+    FreePool (PkgList);
+    return 0;
+  }
+
+  PkgHdr = (EFI_HII_PACKAGE_HEADER *)(PkgList + 1);
+  PkgEnd = (UINT8 *)PkgList + PkgList->PackageLength;
+
+  while (((UINT8 *)PkgHdr + sizeof (EFI_HII_PACKAGE_HEADER) <= PkgEnd) &&
+         (PkgHdr->Type != EFI_HII_PACKAGE_END) &&
+         (PkgHdr->Length >= sizeof (EFI_HII_PACKAGE_HEADER)))
+  {
+    if (PkgHdr->Type == EFI_HII_PACKAGE_FORMS) {
+      IfrPtr = (UINT8 *)(PkgHdr + 1);
+      IfrEnd = (UINT8 *)PkgHdr + PkgHdr->Length;
+      if (IfrEnd > PkgEnd) {
+        IfrEnd = PkgEnd;
+      }
+
+      while ((IfrPtr + sizeof (EFI_IFR_OP_HEADER) <= IfrEnd) &&
+             (((EFI_IFR_OP_HEADER *)IfrPtr)->Length >= sizeof (EFI_IFR_OP_HEADER)))
+      {
+        OpHdr = (EFI_IFR_OP_HEADER *)IfrPtr;
+        if ((OpHdr->OpCode == EFI_IFR_FORM_OP) &&
+            (OpHdr->Length >= sizeof (EFI_IFR_FORM)))
+        {
+          FormOp = (EFI_IFR_FORM *)IfrPtr;
+          if ((FormOp->FormId >= 0x0100) && (FormOp->FormId <= 0x010F)) {
+            SubTitle = HiiGetString (CfrHiiHandle, FormOp->FormTitle, NULL);
+            if ((SubTitle != NULL) && (SubTitle[0] != L'\0')) {
+              SubToken = HiiSetString (DmHiiHandle, 0, SubTitle, NULL);
+              HiiCreateSubTitleOpCode (StartOpCodeHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
+              HiiCreateGotoExOpCode (
+                StartOpCodeHandle,
+                FormOp->FormId,
+                SubToken,
+                HelpToken,
+                0,
+                (EFI_QUESTION_ID)(DEVICE_KEY_OFFSET + 0x0800 + (HandleIndex * 16) + SubCount),
+                0,
+                FormSetGuid,
+                DevicePathId
+                );
+              SubCount++;
+            }
+
+            if (SubTitle != NULL) {
+              FreePool (SubTitle);
+            }
+          }
+        }
+
+        IfrPtr += OpHdr->Length;
+      }
+    }
+
+    PkgHdr = (EFI_HII_PACKAGE_HEADER *)((UINT8 *)PkgHdr + PkgHdr->Length);
+  }
+
+  FreePool (PkgList);
+  return SubCount;
+}
+
 //
 // Which Mac Address string is select
 // it will decide what menu need to show in the NETWORK_DEVICE_FORM_ID form.
@@ -714,27 +838,44 @@ CreateDeviceManagerForm (
           // Not network device process, only need to show at device manger form.
           //
           if (NextShowFormId == DEVICE_MANAGER_FORM_ID) {
-            DevicePathStr = DmExtractDevicePathFromHiiHandle (HiiHandles[Index]);
-            DevicePathId  = 0;
+            UINTN  FlattenedCount;
+
+            DevicePathStr  = DmExtractDevicePathFromHiiHandle (HiiHandles[Index]);
+            DevicePathId   = 0;
+            FlattenedCount = 0;
             if (DevicePathStr != NULL) {
               DevicePathId =  HiiSetString (HiiHandle, 0, DevicePathStr, NULL);
               FreePool (DevicePathStr);
             }
 
-            // Add an empty line before each entry
-            HiiCreateSubTitleOpCode (StartOpCodeHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
+            if (CompareGuid (&FormSetGuid, &mCfrSetupMenuFormSetGuid)) {
+              FlattenedCount = DmEmitFlattenedCfrSubForms (
+                                 StartOpCodeHandle,
+                                 HiiHandle,
+                                 HiiHandles[Index],
+                                 &FormSetGuid,
+                                 TokenHelp,
+                                 DevicePathId,
+                                 Index
+                                 );
+            }
 
-            HiiCreateGotoExOpCode (
-              StartOpCodeHandle,
-              0,
-              Token,
-              TokenHelp,
-              0,
-              (EFI_QUESTION_ID)(Index + DEVICE_KEY_OFFSET),
-              0,
-              &FormSetGuid,
-              DevicePathId
-              );
+            if (FlattenedCount == 0) {
+              // Add an empty line before each entry
+              HiiCreateSubTitleOpCode (StartOpCodeHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
+
+              HiiCreateGotoExOpCode (
+                StartOpCodeHandle,
+                0,
+                Token,
+                TokenHelp,
+                0,
+                (EFI_QUESTION_ID)(Index + DEVICE_KEY_OFFSET),
+                0,
+                &FormSetGuid,
+                DevicePathId
+                );
+            }
           }
         }
 

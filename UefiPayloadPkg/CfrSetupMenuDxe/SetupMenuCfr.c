@@ -372,6 +372,112 @@ CfrProduceHiiForDependency (
   ASSERT (TempHiiBuffer != NULL);
 }
 
+#define CFR_MAX_DEP_NODES  256
+#define CFR_MAX_DEP_VALS   8
+
+typedef struct {
+  UINT64  ObjectId;
+  UINT64  ParentId;
+  UINT32  NumValues;
+  UINT32  Values[CFR_MAX_DEP_VALS];
+} CFR_DEP_TRACK_NODE;
+
+STATIC CFR_DEP_TRACK_NODE  mCfrDepNodes[CFR_MAX_DEP_NODES];
+STATIC UINTN               mCfrDepNodeCount = 0;
+
+STATIC
+VOID
+CfrRecordDepNode (
+  IN UINT64  ObjectId,
+  IN UINT64  ParentId,
+  IN UINT32  *DepValues OPTIONAL,
+  IN UINT32  NumDepValues
+  )
+{
+  UINT32  Idx;
+  UINT32  Count;
+
+  if ((ObjectId == 0) || (mCfrDepNodeCount >= CFR_MAX_DEP_NODES)) {
+    return;
+  }
+
+  Count = (NumDepValues > CFR_MAX_DEP_VALS) ? CFR_MAX_DEP_VALS : NumDepValues;
+  mCfrDepNodes[mCfrDepNodeCount].ObjectId  = ObjectId;
+  mCfrDepNodes[mCfrDepNodeCount].ParentId  = ParentId;
+  mCfrDepNodes[mCfrDepNodeCount].NumValues = (DepValues != NULL) ? Count : 0;
+  for (Idx = 0; Idx < mCfrDepNodes[mCfrDepNodeCount].NumValues; Idx++) {
+    mCfrDepNodes[mCfrDepNodeCount].Values[Idx] = DepValues[Idx];
+  }
+
+  mCfrDepNodeCount++;
+}
+
+STATIC
+CFR_DEP_TRACK_NODE *
+CfrFindDepNode (
+  IN UINT64  ObjectId
+  )
+{
+  UINTN  Idx;
+
+  for (Idx = 0; Idx < mCfrDepNodeCount; Idx++) {
+    if (mCfrDepNodes[Idx].ObjectId == ObjectId) {
+      return &mCfrDepNodes[Idx];
+    }
+  }
+
+  return NULL;
+}
+
+/**
+  Emit nested SUPPRESS_IF scopes walking ancestor CFR dependencies (up to 4 hops)
+  and return the exact number of opened scopes to close with HiiCreateEndOpCode().
+**/
+STATIC
+UINTN
+CfrOpenDependencyChain (
+  IN VOID    *StartOpCodeHandle,
+  IN UINT64  DependencyId,
+  IN UINT32  *DepValues,
+  IN UINT32  NumDepValues
+  )
+{
+  UINTN               Depth;
+  UINT64              CurId;
+  CFR_DEP_TRACK_NODE  *ParentNode;
+
+  if (DependencyId == 0) {
+    return 0;
+  }
+
+  CfrProduceHiiForDependency (
+    StartOpCodeHandle,
+    (UINTN)(CFR_COMPONENT_START + DependencyId),
+    DepValues,
+    NumDepValues
+    );
+  Depth = 1;
+  CurId = DependencyId;
+
+  while (Depth < 4) {
+    ParentNode = CfrFindDepNode (CurId);
+    if ((ParentNode == NULL) || (ParentNode->ParentId == 0)) {
+      break;
+    }
+
+    CfrProduceHiiForDependency (
+      StartOpCodeHandle,
+      (UINTN)(CFR_COMPONENT_START + ParentNode->ParentId),
+      ParentNode->Values,
+      ParentNode->NumValues
+      );
+    Depth++;
+    CurId = ParentNode->ParentId;
+  }
+
+  return Depth;
+}
+
 /**
   Produce variable and VARSTORE for CFR option name.
 
@@ -549,14 +655,13 @@ CfrProcessFormOption (
   CfrConvertVarBinaryToStrings (CfrFormName, &HiiFormNameString, &HiiFormNameStringId);
   FreePool (HiiFormNameString);
 
-  if (Option->dependency_id) {
-    CfrProduceHiiForDependency (
-      StartOpCodeHandle,
-      CFR_COMPONENT_START + Option->dependency_id,
-      DepValues,
-      NumDepValues
-      );
-  }
+  CfrRecordDepNode (Option->object_id, Option->dependency_id, DepValues, NumDepValues);
+  DepScopeCount = CfrOpenDependencyChain (
+                    StartOpCodeHandle,
+                    Option->dependency_id,
+                    DepValues,
+                    NumDepValues
+                    );
 
   if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
     CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
@@ -624,6 +729,7 @@ CfrProcessNumericOption (
   CFR_VARBINARY   *CfrEnumUiString;
   CHAR16          *HiiEnumStrings;
   EFI_STRING_ID   HiiEnumStringsId;
+  UINTN           DepScopeCount;
 
   //
   // Extract variable-length fields that follow the header
@@ -819,9 +925,10 @@ CfrProcessNumericOption (
     ASSERT (TempHiiBuffer != NULL);
   }
 
-  if (Option->dependency_id) {
+  while (DepScopeCount > 0) {
     TempHiiBuffer = HiiCreateEndOpCode (StartOpCodeHandle);
     ASSERT (TempHiiBuffer != NULL);
+    DepScopeCount--;
   }
 
   if (OptionOpCodeHandle != NULL) {
@@ -1033,8 +1140,86 @@ CfrProcessCharacterOption (
   *ProcessedLength += Option->size;
 }
 
+STATIC CONST EFI_STRING_ID  mSubFormTitleTokens[CFR_MAX_SUBFORMS] = {
+  STRING_TOKEN (STR_CFR_SUBFORM_0_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_1_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_2_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_3_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_4_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_5_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_6_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_7_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_8_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_9_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_10_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_11_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_12_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_13_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_14_TITLE),
+  STRING_TOKEN (STR_CFR_SUBFORM_15_TITLE),
+};
+
 /**
-  Create runtime components by iterating CFR forms.
+  Populate the body of a CFR form tree into TargetOpCodeHandle.
+**/
+STATIC
+VOID
+CfrPopulateFormBody (
+  IN CFR_OPTION_FORM  *CfrFormHob,
+  IN UINTN            InitialProcessedLength,
+  IN VOID             *TargetOpCodeHandle
+  )
+{
+  UINTN            ProcessedLength;
+  CFR_OPTION_FORM  *CfrFormData;
+
+  ProcessedLength = InitialProcessedLength;
+  while (ProcessedLength < CfrFormHob->size) {
+    CfrFormData = (CFR_OPTION_FORM *)((UINT8 *)CfrFormHob + ProcessedLength);
+
+    switch (CfrFormData->tag) {
+      case CB_TAG_CFR_OPTION_FORM:
+        DEBUG ((DEBUG_INFO, "CFR: Nested form, will produce subtitle\n"));
+        CfrProcessFormOption (
+          (CFR_OPTION_FORM *)CfrFormData,
+          TargetOpCodeHandle,
+          &ProcessedLength
+          );
+        break;
+      case CB_TAG_CFR_OPTION_ENUM:
+      case CB_TAG_CFR_OPTION_NUMBER:
+      case CB_TAG_CFR_OPTION_BOOL:
+        CfrProcessNumericOption (
+          (CFR_OPTION_NUMERIC *)CfrFormData,
+          TargetOpCodeHandle,
+          &ProcessedLength
+          );
+        break;
+      case CB_TAG_CFR_OPTION_VARCHAR:
+      case CB_TAG_CFR_OPTION_COMMENT:
+        CfrProcessCharacterOption (
+          (CFR_OPTION_VARCHAR *)CfrFormData,
+          TargetOpCodeHandle,
+          &ProcessedLength
+          );
+        break;
+      default:
+        DEBUG ((
+          DEBUG_ERROR,
+          "CFR: Offset 0x%x - Unexpected entry 0x%x (size 0x%x)!\n",
+          ProcessedLength,
+          CfrFormData->tag,
+          CfrFormData->size
+          ));
+        ProcessedLength += CfrFormData->size;
+        break;
+    }
+  }
+}
+
+/**
+  Create runtime components by splitting each top-level CFR form into its own
+  dedicated sub-form page.
 
 **/
 VOID
@@ -1043,131 +1228,176 @@ CfrCreateRuntimeComponents (
   VOID
   )
 {
-  VOID                *StartOpCodeHandle;
-  VOID                *EndOpCodeHandle;
-  EFI_IFR_GUID_LABEL  *StartLabel;
-  EFI_IFR_GUID_LABEL  *EndLabel;
+  VOID                *RootStartHandle;
+  VOID                *RootEndHandle;
+  EFI_IFR_GUID_LABEL  *RootStartLabel;
+  EFI_IFR_GUID_LABEL  *RootEndLabel;
   EFI_HOB_GUID_TYPE   *GuidHob;
   CFR_OPTION_FORM     *CfrFormHob;
-  UINTN               ProcessedLength;
-  CFR_OPTION_FORM     *CfrFormData;
+  UINTN               SubFormIndex;
   EFI_STATUS          Status;
   UINT8               *TempHiiBuffer;
 
-  //
-  // Allocate GUIDed markers at runtime component offset in IFR
-  //
-  StartOpCodeHandle = HiiAllocateOpCodeHandle ();
-  ASSERT (StartOpCodeHandle != NULL);
+  mCfrDepNodeCount = 0;
 
-  EndOpCodeHandle = HiiAllocateOpCodeHandle ();
-  ASSERT (EndOpCodeHandle != NULL);
+  RootStartHandle = HiiAllocateOpCodeHandle ();
+  ASSERT (RootStartHandle != NULL);
 
-  StartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
-                                       StartOpCodeHandle,
-                                       &gEfiIfrTianoGuid,
-                                       NULL,
-                                       sizeof (EFI_IFR_GUID_LABEL)
-                                       );
-  ASSERT (StartLabel != NULL);
+  RootEndHandle = HiiAllocateOpCodeHandle ();
+  ASSERT (RootEndHandle != NULL);
 
-  StartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
-  StartLabel->Number       = LABEL_RT_COMP_START;
+  RootStartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
+                                           RootStartHandle,
+                                           &gEfiIfrTianoGuid,
+                                           NULL,
+                                           sizeof (EFI_IFR_GUID_LABEL)
+                                           );
+  ASSERT (RootStartLabel != NULL);
+  RootStartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
+  RootStartLabel->Number       = LABEL_RT_COMP_START;
 
-  EndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
-                                       EndOpCodeHandle,
-                                       &gEfiIfrTianoGuid,
-                                       NULL,
-                                       sizeof (EFI_IFR_GUID_LABEL)
-                                       );
-  ASSERT (EndLabel != NULL);
+  RootEndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
+                                         RootEndHandle,
+                                         &gEfiIfrTianoGuid,
+                                         NULL,
+                                         sizeof (EFI_IFR_GUID_LABEL)
+                                         );
+  ASSERT (RootEndLabel != NULL);
+  RootEndLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
+  RootEndLabel->Number       = LABEL_RT_COMP_END;
 
-  EndLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
-  EndLabel->Number       = LABEL_RT_COMP_END;
-
-  //
-  // For each HOB, create forms
-  //
-  GuidHob = GetFirstGuidHob (&gEfiCfrSetupMenuFormGuid);
+  SubFormIndex = 0;
+  GuidHob      = GetFirstGuidHob (&gEfiCfrSetupMenuFormGuid);
   while (GuidHob != NULL) {
     CfrFormHob = GET_GUID_HOB_DATA (GuidHob);
 
-    ProcessedLength = 0;
-    CfrProcessFormOption (
-      CfrFormHob,
-      StartOpCodeHandle,
-      &ProcessedLength
-      );
+    if (SubFormIndex < CFR_MAX_SUBFORMS) {
+      UINTN               FormHeaderLength;
+      CFR_VARBINARY       *CfrFormName;
+      CFR_VARBINARY       *CfrDepValues;
+      UINT32              *DepValues;
+      UINT32              NumDepValues;
+      CHAR16              *HiiFormNameString;
+      EFI_STRING_ID       TitleToken;
+      EFI_FORM_ID         SubFormId;
+      VOID                *SubStartHandle;
+      VOID                *SubEndHandle;
+      EFI_IFR_GUID_LABEL  *SubStartLabel;
+      EFI_IFR_GUID_LABEL  *SubEndLabel;
 
-    //
-    // Process form tree
-    //
-    while (ProcessedLength < CfrFormHob->size) {
-      CfrFormData = (CFR_OPTION_FORM *)((UINT8 *)CfrFormHob + ProcessedLength);
+      FormHeaderLength = sizeof (CFR_OPTION_FORM);
+      CfrFormName      = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_VARCHAR_UI_NAME);
+      ASSERT (CfrFormName != NULL);
 
-      switch (CfrFormData->tag) {
-        case CB_TAG_CFR_OPTION_FORM:
-          DEBUG ((DEBUG_INFO, "CFR: Nested form, will produce subtitle\n"));
-          CfrProcessFormOption (
-            (CFR_OPTION_FORM *)CfrFormData,
-            StartOpCodeHandle,
-            &ProcessedLength
-            );
-          break;
-        case CB_TAG_CFR_OPTION_ENUM:
-        case CB_TAG_CFR_OPTION_NUMBER:
-        case CB_TAG_CFR_OPTION_BOOL:
-          CfrProcessNumericOption (
-            (CFR_OPTION_NUMERIC *)CfrFormData,
-            StartOpCodeHandle,
-            &ProcessedLength
-            );
-          break;
-        case CB_TAG_CFR_OPTION_VARCHAR:
-        case CB_TAG_CFR_OPTION_COMMENT:
-          CfrProcessCharacterOption (
-            (CFR_OPTION_VARCHAR *)CfrFormData,
-            StartOpCodeHandle,
-            &ProcessedLength
-            );
-          break;
-        default:
-          DEBUG ((
-            DEBUG_ERROR,
-            "CFR: Offset 0x%x - Unexpected entry 0x%x (size 0x%x)!\n",
-            ProcessedLength,
-            CfrFormData->tag,
-            CfrFormData->size
-            ));
-          ProcessedLength += CfrFormData->size;
-          break;
+      DepValues    = NULL;
+      NumDepValues = 0;
+      CfrDepValues = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_DEP_VALUES);
+      if (CfrDepValues != NULL) {
+        CfrConvertVarBinaryToUint32Array (CfrDepValues, &DepValues, &NumDepValues);
       }
-    }
 
-    TempHiiBuffer = HiiCreateSubTitleOpCode (
-                      StartOpCodeHandle,
-                      STRING_TOKEN (STR_EMPTY_STRING),
-                      0,
-                      0,
-                      0
-                  );
-    ASSERT (TempHiiBuffer != NULL);
+      HiiFormNameString = NULL;
+      CfrConvertVarBinaryToStrings (CfrFormName, &HiiFormNameString, NULL);
+      TitleToken = mSubFormTitleTokens[SubFormIndex];
+      HiiSetString (mSetupMenuPrivate.HiiHandle, TitleToken, HiiFormNameString, NULL);
+      FreePool (HiiFormNameString);
+
+      SubFormId = (EFI_FORM_ID)(CFR_SUBFORM_ID_BASE + SubFormIndex);
+
+      if (CfrFormHob->dependency_id) {
+        CfrProduceHiiForDependency (
+          RootStartHandle,
+          CFR_COMPONENT_START + CfrFormHob->dependency_id,
+          DepValues,
+          NumDepValues
+          );
+      }
+
+      if (CfrFormHob->flags & CFR_OPTFLAG_SUPPRESS) {
+        CfrProduceHiiForFlags (RootStartHandle, EFI_IFR_SUPPRESS_IF_OP);
+      }
+
+      if (CfrFormHob->flags & CFR_OPTFLAG_INACTIVE) {
+        CfrProduceHiiForFlags (RootStartHandle, EFI_IFR_GRAY_OUT_IF_OP);
+      }
+
+      TempHiiBuffer = HiiCreateGotoOpCode (
+                        RootStartHandle,
+                        SubFormId,
+                        TitleToken,
+                        STRING_TOKEN (STR_CFR_SUBFORM_HELP),
+                        0,
+                        (EFI_QUESTION_ID)(CFR_GOTO_QUESTION_BASE + SubFormIndex)
+                        );
+      ASSERT (TempHiiBuffer != NULL);
+
+      if (CfrFormHob->flags & CFR_OPTFLAG_INACTIVE) {
+        HiiCreateEndOpCode (RootStartHandle);
+      }
+
+      if (CfrFormHob->flags & CFR_OPTFLAG_SUPPRESS) {
+        HiiCreateEndOpCode (RootStartHandle);
+      }
+
+      if (CfrFormHob->dependency_id) {
+        HiiCreateEndOpCode (RootStartHandle);
+      }
+
+      SubStartHandle = HiiAllocateOpCodeHandle ();
+      SubEndHandle   = HiiAllocateOpCodeHandle ();
+      ASSERT ((SubStartHandle != NULL) && (SubEndHandle != NULL));
+
+      SubStartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
+                                              SubStartHandle,
+                                              &gEfiIfrTianoGuid,
+                                              NULL,
+                                              sizeof (EFI_IFR_GUID_LABEL)
+                                              );
+      SubEndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
+                                            SubEndHandle,
+                                            &gEfiIfrTianoGuid,
+                                            NULL,
+                                            sizeof (EFI_IFR_GUID_LABEL)
+                                            );
+      ASSERT ((SubStartLabel != NULL) && (SubEndLabel != NULL));
+      SubStartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
+      SubStartLabel->Number       = (UINT16)(LABEL_SUBFORM_START_BASE + SubFormIndex);
+      SubEndLabel->ExtendOpCode   = EFI_IFR_EXTEND_OP_LABEL;
+      SubEndLabel->Number         = (UINT16)(LABEL_SUBFORM_END_BASE + SubFormIndex);
+
+      CfrPopulateFormBody (CfrFormHob, FormHeaderLength, SubStartHandle);
+
+      Status = HiiUpdateForm (
+                 mSetupMenuPrivate.HiiHandle,
+                 &mSetupMenuFormsetGuid,
+                 SubFormId,
+                 SubStartHandle,
+                 SubEndHandle
+                 );
+      ASSERT_EFI_ERROR (Status);
+
+      HiiFreeOpCodeHandle (SubStartHandle);
+      HiiFreeOpCodeHandle (SubEndHandle);
+      SubFormIndex++;
+    } else {
+      UINTN  ProcessedLength = 0;
+
+      CfrProcessFormOption (CfrFormHob, RootStartHandle, &ProcessedLength);
+      CfrPopulateFormBody (CfrFormHob, ProcessedLength, RootStartHandle);
+    }
 
     GuidHob = GetNextGuidHob (&gEfiCfrSetupMenuFormGuid, GET_NEXT_HOB (GuidHob));
   }
 
-  //
-  // Submit updates
-  //
   Status = HiiUpdateForm (
              mSetupMenuPrivate.HiiHandle,
              &mSetupMenuFormsetGuid,
              SETUP_MENU_FORM_ID,
-             StartOpCodeHandle,
-             EndOpCodeHandle
+             RootStartHandle,
+             RootEndHandle
              );
   ASSERT_EFI_ERROR (Status);
 
-  HiiFreeOpCodeHandle (StartOpCodeHandle);
-  HiiFreeOpCodeHandle (EndOpCodeHandle);
+  HiiFreeOpCodeHandle (RootStartHandle);
+  HiiFreeOpCodeHandle (RootEndHandle);
 }

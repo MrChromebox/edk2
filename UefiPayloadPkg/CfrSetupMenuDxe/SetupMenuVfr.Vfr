@@ -1,5 +1,5 @@
 /** @file
-  Setup Menu formset.
+  Setup Menu formset with dedicated sub-forms per top-level CFR category.
 
   Copyright (c) 2023, 9elements GmbH.<BR>
   SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -18,14 +18,88 @@ formset
 
   form formid = SETUP_MENU_FORM_ID,
     title = STRING_TOKEN(STR_CFR_MENU_TITLE);
-
-    /**
-      Sections for runtime components
-
-    **/
     label LABEL_RT_COMP_START;
     label LABEL_RT_COMP_END;
+  endform;
 
+  form formid = 0x0100, title = STRING_TOKEN(STR_CFR_SUBFORM_0_TITLE);
+    label 0x0200;
+    label 0x0300;
+  endform;
+
+  form formid = 0x0101, title = STRING_TOKEN(STR_CFR_SUBFORM_1_TITLE);
+    label 0x0201;
+    label 0x0301;
+  endform;
+
+  form formid = 0x0102, title = STRING_TOKEN(STR_CFR_SUBFORM_2_TITLE);
+    label 0x0202;
+    label 0x0302;
+  endform;
+
+  form formid = 0x0103, title = STRING_TOKEN(STR_CFR_SUBFORM_3_TITLE);
+    label 0x0203;
+    label 0x0303;
+  endform;
+
+  form formid = 0x0104, title = STRING_TOKEN(STR_CFR_SUBFORM_4_TITLE);
+    label 0x0204;
+    label 0x0304;
+  endform;
+
+  form formid = 0x0105, title = STRING_TOKEN(STR_CFR_SUBFORM_5_TITLE);
+    label 0x0205;
+    label 0x0305;
+  endform;
+
+  form formid = 0x0106, title = STRING_TOKEN(STR_CFR_SUBFORM_6_TITLE);
+    label 0x0206;
+    label 0x0306;
+  endform;
+
+  form formid = 0x0107, title = STRING_TOKEN(STR_CFR_SUBFORM_7_TITLE);
+    label 0x0207;
+    label 0x0307;
+  endform;
+
+  form formid = 0x0108, title = STRING_TOKEN(STR_CFR_SUBFORM_8_TITLE);
+    label 0x0208;
+    label 0x0308;
+  endform;
+
+  form formid = 0x0109, title = STRING_TOKEN(STR_CFR_SUBFORM_9_TITLE);
+    label 0x0209;
+    label 0x0309;
+  endform;
+
+  form formid = 0x010A, title = STRING_TOKEN(STR_CFR_SUBFORM_10_TITLE);
+    label 0x020A;
+    label 0x030A;
+  endform;
+
+  form formid = 0x010B, title = STRING_TOKEN(STR_CFR_SUBFORM_11_TITLE);
+    label 0x020B;
+    label 0x030B;
+  endform;
+
+  form formid = 0x010C, title = STRING_TOKEN(STR_CFR_SUBFORM_12_TITLE);
+    label 0x020C;
+    label 0x030C;
+  endform;
+
+  form formid = 0x010D, title = STRING_TOKEN(STR_CFR_SUBFORM_13_TITLE);
+    label 0x020D;
+    label 0x030D;
+  endform;
+
+  form formid = 0x010E, title = STRING_TOKEN(STR_CFR_SUBFORM_14_TITLE);
+    label 0x020E;
+    label 0x030E;
+  endform;
+
+  form formid = 0x010F, title = STRING_TOKEN(STR_CFR_SUBFORM_15_TITLE);
+    label 0x020F;
+    label 0x030F;
   endform;
 
 endformset;
