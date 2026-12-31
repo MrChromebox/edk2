@@ -12,7 +12,7 @@
   FILE_GUID                      = 8C3E1A47-2B90-4D6F-9A15-7E4C8B2D0F61
   MODULE_TYPE                    = BASE
   VERSION_STRING                 = 1.0
-  LIBRARY_CLASS                  = Tpm2MeasuredBootLib|DXE_DRIVER DXE_RUNTIME_DRIVER DXE_CORE UEFI_DRIVER
+  LIBRARY_CLASS                  = Tpm2MeasuredBootLib|DXE_DRIVER DXE_RUNTIME_DRIVER DXE_CORE UEFI_DRIVER DXE_SMM_DRIVER UEFI_APPLICATION
 
 [Sources]
   Tpm2MeasuredBootLibNull.c

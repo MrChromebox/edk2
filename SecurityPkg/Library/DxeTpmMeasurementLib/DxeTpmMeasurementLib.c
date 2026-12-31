@@ -16,6 +16,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/DebugLib.h>
+#include <Library/Tpm2MeasuredBootLib.h>
 #include <Library/TpmMeasurementLib.h>
 
 #include <Guid/Acpi.h>
@@ -125,6 +126,15 @@ Tpm20MeasureAndLogData (
   Status = gBS->LocateProtocol (&gEfiTcg2ProtocolGuid, NULL, (VOID **)&Tcg2Protocol);
   if (EFI_ERROR (Status)) {
     return Status;
+  }
+
+  if (!Tpm2MeasuredBootActive ()) {
+    //
+    // Tcg2Dxe may publish the protocol so the TPM 2.0 menu can query the
+    // device. Firmware still skips measurement unless measured boot is
+    // active.
+    //
+    return EFI_SUCCESS;
   }
 
   Tcg2Event = (EFI_TCG2_EVENT *)AllocateZeroPool (LogLen + sizeof (EFI_TCG2_EVENT));

@@ -47,6 +47,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/SecurityManagementLib.h>
 #include <Library/HobLib.h>
 #include <Library/GptLib.h>
+#include <Library/Tpm2MeasuredBootLib.h>
 #include <Protocol/CcMeasurement.h>
 
 #include "DxeTpm2MeasureBootLibSanitization.h"
@@ -688,6 +689,15 @@ DxeTpm2MeasureBootHandler (
     // Don't do any measurement, and directly return EFI_SUCCESS.
     //
     DEBUG ((DEBUG_INFO, "None of Tcg2Protocol/CcMeasurementProtocol is installed.\n"));
+    return EFI_SUCCESS;
+  }
+
+  if ((MeasureBootProtocols.CcProtocol == NULL) && !Tpm2MeasuredBootActive ()) {
+    //
+    // Tcg2Dxe may publish the protocol so the TPM 2.0 menu can query the
+    // device. Firmware still skips image measurement unless measured boot
+    // is active.
+    //
     return EFI_SUCCESS;
   }
 

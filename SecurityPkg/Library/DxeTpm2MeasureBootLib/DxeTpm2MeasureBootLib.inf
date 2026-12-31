@@ -59,6 +59,7 @@
   SecurityManagementLib
   HobLib
   GptLib
+  Tpm2MeasuredBootLib
 
 [Guids]
   gMeasuredFvHobGuid                               ## SOMETIMES_CONSUMES ## HOB

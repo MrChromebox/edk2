@@ -39,6 +39,7 @@
   BaseMemoryLib
   DebugLib
   MemoryAllocationLib
+  Tpm2MeasuredBootLib
   UefiBootServicesTableLib
 
 [Protocols]
