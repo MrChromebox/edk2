@@ -59,6 +59,7 @@
   gEfiEndOfDxeEventGroupGuid
   gUefiShellFileGuid
   gUefiPayloadBootSplashGuid
+  gEficorebootNvDataGuid
 
 [Protocols]
   gEfiGenericMemTestProtocolGuid  ## CONSUMES
