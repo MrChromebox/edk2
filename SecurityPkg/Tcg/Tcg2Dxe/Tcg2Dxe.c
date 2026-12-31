@@ -11,6 +11,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IndustryStandard/Acpi.h>
 #include <IndustryStandard/PeImage.h>
 #include <IndustryStandard/TcpaAcpi.h>
+#include <IndustryStandard/Tpm20.h>
 
 #include <Guid/GlobalVariable.h>
 #include <Guid/HobList.h>
@@ -21,7 +22,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Guid/ImageAuthentication.h>
 #include <Guid/TpmInstance.h>
 #include <Guid/DeviceAuthentication.h>
-
 #include <Protocol/DevicePath.h>
 #include <Protocol/MpService.h>
 #include <Protocol/VariableWrite.h>
@@ -3123,8 +3123,36 @@ DriverEntry (
   DEBUG ((DEBUG_INFO, "TpmHashAlgorithmBitmap = 0x%X, ActivePCRBanks = 0x%X\n", TpmHashAlgorithmBitmap, ActivePCRBanks));
   ASSERT_EFI_ERROR (Status);
 
-  mTcgDxeData.BsCap.HashAlgorithmBitmap = TpmHashAlgorithmBitmap & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
-  mTcgDxeData.BsCap.ActivePcrBanks      = ActivePCRBanks & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
+  {
+    UINT32  HashAlgorithmBitmap;
+    UINT16  CorebootAlg;
+
+    HashAlgorithmBitmap = PcdGet32 (PcdTcg2HashAlgorithmBitmap);
+    if (Tpm2MeasuredBootGetCorebootAlg (&CorebootAlg)) {
+      switch (CorebootAlg) {
+        case TPM_ALG_SHA1:
+          HashAlgorithmBitmap = EFI_TCG2_BOOT_HASH_ALG_SHA1;
+          break;
+        case TPM_ALG_SHA256:
+          HashAlgorithmBitmap = EFI_TCG2_BOOT_HASH_ALG_SHA256;
+          break;
+        case TPM_ALG_SHA384:
+          HashAlgorithmBitmap = EFI_TCG2_BOOT_HASH_ALG_SHA384;
+          break;
+        case TPM_ALG_SHA512:
+          HashAlgorithmBitmap = EFI_TCG2_BOOT_HASH_ALG_SHA512;
+          break;
+        default:
+          DEBUG ((DEBUG_ERROR, "Tcg2Dxe: unsupported coreboot measured boot alg 0x%x\n", CorebootAlg));
+          return EFI_UNSUPPORTED;
+      }
+
+      DEBUG ((DEBUG_INFO, "Tcg2Dxe: coreboot measured boot alg 0x%x, hash bitmap 0x%x\n", CorebootAlg, HashAlgorithmBitmap));
+    }
+
+    mTcgDxeData.BsCap.HashAlgorithmBitmap = TpmHashAlgorithmBitmap & HashAlgorithmBitmap;
+    mTcgDxeData.BsCap.ActivePcrBanks      = ActivePCRBanks & HashAlgorithmBitmap;
+  }
 
   //
   // Need calculate NumberOfPCRBanks here, because HashAlgorithmBitmap might be removed by PCD.
