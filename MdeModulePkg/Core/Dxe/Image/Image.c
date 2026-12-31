@@ -693,8 +693,19 @@ CoreLoadPeImage (
                    );
       }
     } else {
-      if ((PcdGetBool (PcdImageLargeAddressLoad) && ((Image->ImageContext.ImageAddress) >= 0x100000)) ||
-          Image->ImageContext.RelocationsStripped)
+      //
+      // Some EFI applications store addresses in 32-bit fields and reset
+      // when the image is loaded at or above 4 GiB. Keep relocatable EFI
+      // applications below 4 GiB.
+      //
+      if ((Image->ImageContext.ImageType == EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION) &&
+          !Image->ImageContext.RelocationsStripped &&
+          ((Image->ImageContext.ImageAddress >= BASE_4GB) ||
+           (Size > (BASE_4GB - Image->ImageContext.ImageAddress))))
+      {
+        Status = EFI_NOT_FOUND;
+      } else if ((PcdGetBool (PcdImageLargeAddressLoad) && ((Image->ImageContext.ImageAddress) >= 0x100000)) ||
+                 Image->ImageContext.RelocationsStripped)
       {
         Status = CoreAllocatePages (
                    AllocateAddress,
@@ -705,12 +716,31 @@ CoreLoadPeImage (
       }
 
       if (EFI_ERROR (Status) && !Image->ImageContext.RelocationsStripped) {
-        Status = CoreAllocatePages (
-                   AllocateAnyPages,
-                   (EFI_MEMORY_TYPE)(Image->ImageContext.ImageCodeMemoryType),
-                   Image->NumberOfPages,
-                   &Image->ImageContext.ImageAddress
-                   );
+        if (Image->ImageContext.ImageType == EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION) {
+          Image->ImageContext.ImageAddress = BASE_4GB - 1;
+          Status                           = CoreAllocatePages (
+                                               AllocateMaxAddress,
+                                               (EFI_MEMORY_TYPE)(Image->ImageContext.ImageCodeMemoryType),
+                                               Image->NumberOfPages,
+                                               &Image->ImageContext.ImageAddress
+                                               );
+          if (!EFI_ERROR (Status)) {
+            DEBUG ((
+              DEBUG_INFO | DEBUG_LOAD,
+              "Loaded EFI application below 4 GiB at 0x%11p\n",
+              (VOID *)(UINTN)Image->ImageContext.ImageAddress
+              ));
+          }
+        }
+
+        if (EFI_ERROR (Status)) {
+          Status = CoreAllocatePages (
+                     AllocateAnyPages,
+                     (EFI_MEMORY_TYPE)(Image->ImageContext.ImageCodeMemoryType),
+                     Image->NumberOfPages,
+                     &Image->ImageContext.ImageAddress
+                     );
+        }
       }
     }
 

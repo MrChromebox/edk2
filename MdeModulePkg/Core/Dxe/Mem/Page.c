@@ -1325,13 +1325,37 @@ CoreInternalAllocatePages (
   // If not a specific address, then find an address to allocate
   //
   if (Type != AllocateAddress) {
-    Start = FindFreePages (
-              MaxAddress,
-              NumberOfPages,
-              MemoryType,
-              Alignment,
-              NeedGuard
-              );
+    Start = 0;
+
+    //
+    // Prefer addresses below 4 GiB for loader memory. Some boot loaders
+    // allocate the next stage with AllocateAnyPages rather than LoadImage,
+    // and images that cannot use 64-bit addresses reset when placed at or
+    // above 4 GiB.
+    //
+    if ((Type == AllocateAnyPages) &&
+        ((MemoryType == EfiLoaderCode) || (MemoryType == EfiLoaderData)) &&
+        (MaxAddress >= BASE_4GB))
+    {
+      Start = FindFreePages (
+                BASE_4GB - 1,
+                NumberOfPages,
+                MemoryType,
+                Alignment,
+                NeedGuard
+                );
+    }
+
+    if (Start == 0) {
+      Start = FindFreePages (
+                MaxAddress,
+                NumberOfPages,
+                MemoryType,
+                Alignment,
+                NeedGuard
+                );
+    }
+
     if (Start == 0) {
       Status = EFI_OUT_OF_RESOURCES;
       goto Done;
