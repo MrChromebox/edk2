@@ -1574,6 +1574,7 @@
     Tpm2DeviceLib|SecurityPkg/Library/Tpm2DeviceLibTcg2/Tpm2DeviceLibTcg2.inf
   }
   UefiPayloadPkg/Tpm2MeasuredBootConfigDxe/Tpm2MeasuredBootConfigDxe.inf
+  UefiPayloadPkg/Tcg2AcpiLogDxe/Tcg2AcpiLogDxe.inf
 !if $(TPM1_ENABLE) == TRUE
   SecurityPkg/Tcg/TcgDxe/TcgDxe.inf {
     <LibraryClasses>

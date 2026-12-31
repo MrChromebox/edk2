@@ -450,6 +450,7 @@ INF  SecurityPkg/Tcg/TcgConfigDxe/TcgConfigDxe.inf
 INF  SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.inf
 INF  SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigDxe.inf
 INF  UefiPayloadPkg/Tpm2MeasuredBootConfigDxe/Tpm2MeasuredBootConfigDxe.inf
+INF  UefiPayloadPkg/Tcg2AcpiLogDxe/Tcg2AcpiLogDxe.inf
 !endif
 
 #
