@@ -77,6 +77,8 @@
   gEfiSmmStoreInfoHobGuid
   gEfiTcgPhysicalPresenceInfoHobGuid
   gTcgEvent2EntryHobGuid
+  gTpm2StartupLocalityHobGuid
+  gUefiPayloadCorebootMeasuredBootGuid
   gUefiPayloadTpmFifoHobGuid
   gUefiPayloadPciResourceHandoffHobGuid
   gEfiBootMediaInfoHobGuid

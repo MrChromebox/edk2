@@ -848,6 +848,12 @@ BuildHobFromBl (
   AcpiBoardInfo = BuildHobFromAcpi (AcpiTableHob->Rsdp);
   ASSERT (AcpiBoardInfo != NULL);
 
+  //
+  // Tcg2Dxe records StartupLocality from this HOB. Publish it after ACPI
+  // board info so a discrete TPM 2.0 is visible even without a FIFO HOB.
+  //
+  BuildTpm2StartupLocalityHob ();
+
   Status = VerifyPciHandoffEcam (AcpiBoardInfo);
   if (EFI_ERROR (Status)) {
     ASSERT (FALSE);

@@ -292,3 +292,12 @@ EFIAPI
 BuildCorebootTpm2EventHobs (
   VOID
   );
+
+/**
+  Publish the locality coreboot used for TPM2_Startup.
+**/
+VOID
+EFIAPI
+BuildTpm2StartupLocalityHob (
+  VOID
+  );
