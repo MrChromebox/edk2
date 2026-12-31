@@ -541,6 +541,8 @@ PlatformBootManagerAfterConsole (
     EfiBootManagerRefreshAllBootOption ();
   }
 
+  PlatformEnableGopWriteCombining ();
+
   //
   // Active BOOT_ON_FLASH_UPDATE mode means that at least one capsule has been
   // discovered by a bootloader and passed for further processing into EDK which

@@ -63,3 +63,13 @@ EFIAPI
 PlatformConsoleInit (
   VOID
   );
+
+/**
+  Configure Write-Combining (WC) via x64 IA32_PAT + page tables for active
+  high-MMIO GOP framebuffers without modifying MTRRs.
+**/
+VOID
+EFIAPI
+PlatformEnableGopWriteCombining (
+  VOID
+  );

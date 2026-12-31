@@ -35,6 +35,9 @@
   ShellPkg/ShellPkg.dec
   SecurityPkg/SecurityPkg.dec
 
+[Packages.X64]
+  UefiCpuPkg/UefiCpuPkg.dec
+
 [LibraryClasses]
   BaseLib
   UefiBootServicesTableLib
@@ -54,6 +57,10 @@
   HobLib
   TcgPhysicalPresenceLib
   Tcg2PhysicalPresenceLib
+
+[LibraryClasses.X64]
+  CpuLib
+  CpuPageTableLib
 
 [Guids]
   gEfiEndOfDxeEventGroupGuid
