@@ -43,6 +43,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/PcdLib.h>
 #include <Library/UefiLib.h>
 #include <Library/Tpm2DeviceLib.h>
+#include <Library/Tpm2MeasuredBootLib.h>
 #include <Library/HashLib.h>
 #include <Library/PerformanceLib.h>
 #include <Library/ReportStatusCodeLib.h>
@@ -3180,43 +3181,47 @@ DriverEntry (
     Status = SetupEventLog ();
     ASSERT_EFI_ERROR (Status);
 
-    //
-    // Measure handoff tables, Boot#### variables etc.
-    //
-    Status = EfiCreateEventReadyToBootEx (
-               TPL_CALLBACK,
-               OnReadyToBoot,
-               NULL,
-               &Event
-               );
+    if (Tpm2MeasuredBootActive ()) {
+      //
+      // Measure handoff tables, Boot#### variables etc.
+      //
+      Status = EfiCreateEventReadyToBootEx (
+                 TPL_CALLBACK,
+                 OnReadyToBoot,
+                 NULL,
+                 &Event
+                 );
 
-    Status = gBS->CreateEventEx (
-                    EVT_NOTIFY_SIGNAL,
-                    TPL_NOTIFY,
-                    OnExitBootServices,
-                    NULL,
-                    &gEfiEventExitBootServicesGuid,
-                    &Event
-                    );
+      Status = gBS->CreateEventEx (
+                      EVT_NOTIFY_SIGNAL,
+                      TPL_NOTIFY,
+                      OnExitBootServices,
+                      NULL,
+                      &gEfiEventExitBootServicesGuid,
+                      &Event
+                      );
 
-    //
-    // Measure Exit Boot Service failed
-    //
-    Status = gBS->CreateEventEx (
-                    EVT_NOTIFY_SIGNAL,
-                    TPL_NOTIFY,
-                    OnExitBootServicesFailed,
-                    NULL,
-                    &gEventExitBootServicesFailedGuid,
-                    &Event
-                    );
+      //
+      // Measure Exit Boot Service failed
+      //
+      Status = gBS->CreateEventEx (
+                      EVT_NOTIFY_SIGNAL,
+                      TPL_NOTIFY,
+                      OnExitBootServicesFailed,
+                      NULL,
+                      &gEventExitBootServicesFailedGuid,
+                      &Event
+                      );
 
-    //
-    // Create event callback, because we need access variable on SecureBootPolicyVariable
-    // We should use VariableWriteArch instead of VariableArch, because Variable driver
-    // may update SecureBoot value based on last setting.
-    //
-    EfiCreateProtocolNotifyEvent (&gEfiVariableWriteArchProtocolGuid, TPL_CALLBACK, MeasureSecureBootPolicy, NULL, &Registration);
+      //
+      // Create event callback, because we need access variable on SecureBootPolicyVariable
+      // We should use VariableWriteArch instead of VariableArch, because Variable driver
+      // may update SecureBoot value based on last setting.
+      //
+      EfiCreateProtocolNotifyEvent (&gEfiVariableWriteArchProtocolGuid, TPL_CALLBACK, MeasureSecureBootPolicy, NULL, &Registration);
+    } else {
+      DEBUG ((DEBUG_INFO, "Tcg2Dxe: firmware measurement inactive\n"));
+    }
 
     //
     // Hook the system reset to properly shutdown TPM.

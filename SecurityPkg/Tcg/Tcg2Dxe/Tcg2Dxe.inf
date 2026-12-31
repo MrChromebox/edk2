@@ -65,6 +65,7 @@
   Tcg2PhysicalPresenceLib
   PeCoffLib
   Tpm2HelpLib
+  Tpm2MeasuredBootLib
 
 [Guids]
   ## SOMETIMES_CONSUMES     ## Variable:L"SecureBoot"

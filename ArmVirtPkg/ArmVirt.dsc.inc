@@ -80,6 +80,7 @@ DEFINE FD_SIZE_IN_MB    = 3
   DebugLib|ArmVirtPkg/Library/DebugLibFdtPL011Uart/DebugLibFdtPL011UartRam.inf
 !endif
   DebugPrintErrorLevelLib|MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
+  Tpm2MeasuredBootLib|SecurityPkg/Library/Tpm2MeasuredBootLibNull/Tpm2MeasuredBootLibNull.inf
 
   BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
   SafeIntLib|MdePkg/Library/BaseSafeIntLib/BaseSafeIntLib.inf

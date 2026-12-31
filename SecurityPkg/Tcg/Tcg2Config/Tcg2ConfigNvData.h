@@ -70,7 +70,7 @@ typedef struct {
   BOOLEAN    TpmDeviceInterfacePtpFifoSupported;
   BOOLEAN    TpmDeviceInterfacePtpCrbSupported;
   BOOLEAN    ChangeEPSSupported;
-  BOOLEAN    GscMeasuredBootSupported;
+  BOOLEAN    MeasuredBootSupported;
 } TCG2_CONFIGURATION_INFO;
 
 //
@@ -85,3 +85,16 @@ typedef struct {
 #define TCG2_STORAGE_INFO_NAME      L"TCG2_CONFIGURATION_INFO"
 #define TCG2_DEVICE_DETECTION_NAME  L"TCG2_DEVICE_DETECTION"
 #define TCG2_VERSION_NAME           L"TCG2_VERSION"
+
+#define TPM2_MEASURED_BOOT_GUID \
+  { \
+    0x394fc91a, 0x6f02, 0x43a1, { 0x93, 0x4b, 0xdf, 0xe5, 0x82, 0xbe, 0x15, 0x5c } \
+  }
+
+#pragma pack(1)
+
+typedef struct {
+  UINT8    Value;
+} TPM2_MEASURED_BOOT_VAR;
+
+#pragma pack()

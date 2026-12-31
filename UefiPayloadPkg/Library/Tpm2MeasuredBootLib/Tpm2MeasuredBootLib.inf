@@ -1,0 +1,34 @@
+## @file
+#  Shared TPM 2.0 measured-boot policy for GSC and discrete TPMs.
+#
+#  Copyright (c) 2026, MrChromebox.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = Tpm2MeasuredBootLib
+  FILE_GUID                      = 5D8B1F43-2E67-4A91-B0C4-8F3D6A19E752
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = Tpm2MeasuredBootLib|DXE_DRIVER DXE_RUNTIME_DRIVER DXE_CORE UEFI_DRIVER
+
+[Sources]
+  Tpm2MeasuredBootLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SecurityPkg/SecurityPkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  DebugLib
+  HobLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gUefiPayloadTpm2MeasuredBootGuid
+  gUefiPayloadCorebootMeasuredBootGuid
+  gUefiPayloadTpmFifoHobGuid
+  gUefiAcpiBoardInfoGuid

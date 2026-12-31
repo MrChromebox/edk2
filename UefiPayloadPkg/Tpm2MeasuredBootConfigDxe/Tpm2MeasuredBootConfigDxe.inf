@@ -1,0 +1,52 @@
+## @file
+#  TPM 2.0 Configuration page used when Tcg2Dxe is idle.
+#
+#  Copyright (c) 2026, MrChromebox.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = Tpm2MeasuredBootConfigDxe
+  FILE_GUID                      = 9C4E2A71-6B18-4F35-8D90-1A7C5E3B24F6
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = Tpm2MeasuredBootConfigDxeEntryPoint
+
+[Sources]
+  Tpm2MeasuredBootConfigDxe.c
+  Tpm2MeasuredBootConfigVfr.vfr
+  Tpm2MeasuredBootConfig.uni
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SecurityPkg/SecurityPkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  DevicePathLib
+  HiiLib
+  Tpm2MeasuredBootLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gEfiHiiPlatformSetupFormsetGuid               ## CONSUMES
+  gUefiPayloadTpm2MeasuredBootGuid              ## PRODUCES ## Variable:L"MeasuredBootEnable"
+
+[Protocols]
+  gEfiDevicePathProtocolGuid                    ## PRODUCES
+  gEfiHiiConfigAccessProtocolGuid               ## PRODUCES
+  gEfiTcg2ProtocolGuid                          ## CONSUMES
+                                                ## NOTIFY
+
+[Depex]
+  gEfiHiiDatabaseProtocolGuid AND
+  gEfiVariableArchProtocolGuid AND
+  gEfiVariableWriteArchProtocolGuid

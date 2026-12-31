@@ -1,0 +1,22 @@
+/** @file
+  TPM 2.0 Measured Boot strings.
+
+  Copyright (c) 2026, MrChromebox.
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#langdef en-US "English"
+
+#string STR_TPM2_MEASURED_BOOT_FORMSET_TITLE     #language en-US "TPM 2.0 Configuration"
+#string STR_TPM2_MEASURED_BOOT_FORMSET_HELP      #language en-US "Press <Enter> to select TPM Setup options."
+#string STR_TPM2_MEASURED_BOOT_FORM_TITLE        #language en-US "TPM 2.0 Configuration"
+
+#string STR_TPM2_DEVICE_STATE_PROMPT             #language en-US "Current TPM Device"
+#string STR_TPM2_DEVICE_STATE_HELP               #language en-US "Current TPM Device"
+#string STR_TPM2_DEVICE_STATE_CONTENT            #language en-US "TPM 2.0"
+
+#string STR_TPM2_MEASURED_BOOT_PROMPT            #language en-US "Measured Boot"
+#string STR_TPM2_MEASURED_BOOT_HELP              #language en-US "Enable firmware measured boot. The change takes effect after reset."
+#string STR_TPM2_MEASURED_BOOT_SPACER            #language en-US " "
+
+#string STR_NULL_STRING                          #language en-US " "

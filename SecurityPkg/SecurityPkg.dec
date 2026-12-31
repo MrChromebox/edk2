@@ -50,6 +50,10 @@
   #
   Tpm2HelpLib|Include/Library/Tpm2HelpLib.h
 
+  ##  @libraryclass  Platform policy for optional TPM 2.0 firmware measured boot.
+  #
+  Tpm2MeasuredBootLib|Include/Library/Tpm2MeasuredBootLib.h
+
   ##  @libraryclass  Provides interfaces on how to access TPM 2.0 hardware device.
   #
   Tpm2DeviceLib|Include/Library/Tpm2DeviceLib.h

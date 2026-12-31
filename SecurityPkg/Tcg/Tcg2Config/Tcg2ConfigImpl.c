@@ -9,15 +9,13 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
 #include "Tcg2ConfigImpl.h"
+#include <Library/IoLib.h>
 #include <Library/PcdLib.h>
 #include <Library/Tpm2CommandLib.h>
 #include <Library/Tpm2DeviceLib.h>
-#include <Library/IoLib.h>
-#include <Library/HobLib.h>
+#include <Library/Tpm2MeasuredBootLib.h>
 
 #include <Guid/TpmInstance.h>
-#include <Guid/TpmFifoHob.h>
-#include <Guid/GscMeasuredBoot.h>
 
 #include <IndustryStandard/TpmPtp.h>
 
@@ -952,8 +950,7 @@ InstallTcg2ConfigForm (
   }
 
   Tcg2ConfigInfo.ChangeEPSSupported = IsCmdImp;
-  Tcg2ConfigInfo.GscMeasuredBootSupported =
-    (BOOLEAN)(GetFirstGuidHob (&gUefiPayloadTpmFifoHobGuid) != NULL);
+  Tcg2ConfigInfo.MeasuredBootSupported = Tpm2MeasuredBootSupported ();
 
   FillBufferWithBootHashAlg (TempBuffer, sizeof (TempBuffer), Tcg2HashAlgorithmBitmap);
   HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_BIOS_HASH_ALGO_CONTENT), TempBuffer, NULL);

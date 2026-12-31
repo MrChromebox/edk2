@@ -30,10 +30,9 @@
   HobLib
   IoLib
   TimerLib
+  Tpm2MeasuredBootLib
   UefiBootServicesTableLib
-  UefiRuntimeServicesTableLib
 
 [Guids]
   gEfiEventExitBootServicesGuid
   gUefiPayloadTpmFifoHobGuid
-  gUefiPayloadGscMeasuredBootGuid

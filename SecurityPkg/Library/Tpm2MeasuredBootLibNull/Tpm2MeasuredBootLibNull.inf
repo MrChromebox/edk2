@@ -1,0 +1,22 @@
+## @file
+#  NULL TPM 2.0 measured-boot policy. Firmware measurement stays enabled.
+#
+#  Copyright (c) 2026, MrChromebox.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = Tpm2MeasuredBootLibNull
+  FILE_GUID                      = 8C3E1A47-2B90-4D6F-9A15-7E4C8B2D0F61
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = Tpm2MeasuredBootLib|DXE_DRIVER DXE_RUNTIME_DRIVER DXE_CORE UEFI_DRIVER
+
+[Sources]
+  Tpm2MeasuredBootLibNull.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SecurityPkg/SecurityPkg.dec
