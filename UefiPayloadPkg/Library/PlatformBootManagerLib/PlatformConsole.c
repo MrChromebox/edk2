@@ -9,6 +9,9 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "PlatformBootManager.h"
 #include "PlatformConsole.h"
 #include <Guid/SerialPortLibVendor.h>
+#include <Protocol/SerialIo.h>
+
+extern EFI_GUID  gEficorebootNvDataGuid;
 
 #define PCI_DEVICE_PATH_NODE(Func, Dev) \
   { \
@@ -370,6 +373,75 @@ DetectAndPreparePlatformPciDevicePath (
   @retval EFI_STATUS - Callback function failed.
 
 **/
+/**
+  Detect whether an RS-232 peer or terminal is connected on SerialIo, with an
+  optional coreboot CFR NVRAM override ("edk2_serial_console": 0 = Auto,
+  1 = Always Enabled, 2 = Disabled).
+**/
+STATIC
+BOOLEAN
+IsSerialConsoleActive (
+  IN EFI_SERIAL_IO_PROTOCOL  *SerialIo
+  )
+{
+  EFI_STATUS  Status;
+  UINT64      Mode;
+  UINTN       DataSize;
+  UINT32      Control;
+
+  Mode     = 0;
+  DataSize = sizeof (Mode);
+  Status   = gRT->GetVariable (
+                    L"edk2_serial_console",
+                    &gEficorebootNvDataGuid,
+                    NULL,
+                    &DataSize,
+                    &Mode
+                    );
+  if (!EFI_ERROR (Status) && (DataSize > 0)) {
+    if (Mode == 1) {
+      return TRUE;
+    }
+
+    if (Mode == 2) {
+      return FALSE;
+    }
+  }
+
+  if (SerialIo == NULL) {
+    return FALSE;
+  }
+
+  //
+  // Assert DTR + RTS and wait 1 ms for any connected RS-232 transceiver,
+  // null-modem cable, QEMU/BMC backend, or loopback to settle.
+  //
+  SerialIo->SetControl (
+              SerialIo,
+              EFI_SERIAL_DATA_TERMINAL_READY | EFI_SERIAL_REQUEST_TO_SEND
+              );
+  gBS->Stall (1000);
+
+  Control = 0;
+  Status  = SerialIo->GetControl (SerialIo, &Control);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  if ((Control & (EFI_SERIAL_CLEAR_TO_SEND |
+                  EFI_SERIAL_DATA_SET_READY |
+                  EFI_SERIAL_CARRIER_DETECT)) != 0)
+  {
+    return TRUE;
+  }
+
+  if ((Control & EFI_SERIAL_INPUT_BUFFER_EMPTY) == 0) {
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
 EFI_STATUS
 EFIAPI
 AddDevicePathForOneSerialIoInstance (
@@ -386,12 +458,29 @@ AddDevicePathForOneSerialIoInstance (
                       &gEfiDevicePathProtocolGuid,
                       (VOID *)&DevicePath
                       );
-  DevicePath = AppendDevicePathNode (DevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&gTerminalTypeDeviceNode);
+  if (EFI_ERROR (Status) || (DevicePath == NULL)) {
+    return Status;
+  }
 
-  EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
-  EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
-  EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
-  return Status;
+  DevicePath = AppendDevicePathNode (DevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&gTerminalTypeDeviceNode);
+  if (DevicePath == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  if (IsSerialConsoleActive ((EFI_SERIAL_IO_PROTOCOL *)Instance)) {
+    DEBUG ((DEBUG_INFO, "Serial peer active -> enabling UEFI Serial Terminal\n"));
+    EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
+    EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
+    EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
+  } else {
+    DEBUG ((DEBUG_INFO, "Serial idle -> skipping UEFI Serial Terminal\n"));
+    EfiBootManagerUpdateConsoleVariable (ConOut, NULL, DevicePath);
+    EfiBootManagerUpdateConsoleVariable (ConIn, NULL, DevicePath);
+    EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, DevicePath);
+  }
+
+  FreePool (DevicePath);
+  return EFI_SUCCESS;
 }
 
 /**
