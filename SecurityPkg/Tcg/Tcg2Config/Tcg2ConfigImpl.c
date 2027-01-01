@@ -972,6 +972,7 @@ InstallTcg2ConfigForm (
     HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_HELP), L"TPM manufacturer ID followed by its firmware version", NULL);
     UpdateTpm2Hid (PrivateData);
   }
+  Tcg2ConfigInfo.HidePpOperations = (BOOLEAN)!Tpm2MeasuredBootPpAvailable ();
 
   FillBufferWithBootHashAlg (TempBuffer, sizeof (TempBuffer), Tcg2HashAlgorithmBitmap);
   HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_BIOS_HASH_ALGO_CONTENT), TempBuffer, NULL);

@@ -95,3 +95,15 @@ Tpm2MeasuredBootFixedPlatform (
 {
   return FALSE;
 }
+
+/**
+  Return TRUE if the platform provides a TPM 2.0 physical presence interface.
+**/
+BOOLEAN
+EFIAPI
+Tpm2MeasuredBootPpAvailable (
+  VOID
+  )
+{
+  return TRUE;
+}

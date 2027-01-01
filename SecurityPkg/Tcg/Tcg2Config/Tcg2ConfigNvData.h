@@ -72,6 +72,7 @@ typedef struct {
   BOOLEAN    ChangeEPSSupported;
   BOOLEAN    MeasuredBootSupported;
   BOOLEAN    FixedPlatform;
+  BOOLEAN    HidePpOperations;
 } TCG2_CONFIGURATION_INFO;
 
 //

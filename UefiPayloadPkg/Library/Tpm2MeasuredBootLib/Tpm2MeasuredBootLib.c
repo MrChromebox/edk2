@@ -7,6 +7,7 @@
 
 #include <Uefi.h>
 #include <Guid/AcpiBoardInfoGuid.h>
+#include <Guid/TcgPhysicalPresenceGuid.h>
 #include <Guid/Tpm2MeasuredBoot.h>
 #include <Guid/TpmFifoHob.h>
 #include <Library/DebugLib.h>
@@ -200,4 +201,28 @@ Tpm2MeasuredBootFixedPlatform (
   )
 {
   return TRUE;
+}
+
+/**
+  Return TRUE if the platform provides a TPM 2.0 physical presence interface.
+**/
+BOOLEAN
+EFIAPI
+Tpm2MeasuredBootPpAvailable (
+  VOID
+  )
+{
+  EFI_HOB_GUID_TYPE           *GuidHob;
+  TCG_PHYSICAL_PRESENCE_INFO  *Info;
+
+  GuidHob = GetFirstGuidHob (&gEfiTcgPhysicalPresenceInfoHobGuid);
+  if (GuidHob == NULL) {
+    return FALSE;
+  }
+
+  Info = (TCG_PHYSICAL_PRESENCE_INFO *)GET_GUID_HOB_DATA (GuidHob);
+  return (BOOLEAN)((Info->PpiAddress != 0) && (Info->PpiAddress != MAX_UINT32) &&
+                   (Info->TpmVersion == UEFIPAYLOAD_TPM_VERSION_2) &&
+                   ((Info->PpiVersion == UEFIPAYLOAD_TPM_PPI_VERSION_NONE) ||
+                    (Info->PpiVersion == UEFIPAYLOAD_TPM_PPI_VERSION_1_30)));
 }
