@@ -951,6 +951,7 @@ InstallTcg2ConfigForm (
 
   Tcg2ConfigInfo.ChangeEPSSupported = IsCmdImp;
   Tcg2ConfigInfo.MeasuredBootSupported = Tpm2MeasuredBootSupported ();
+  Tcg2ConfigInfo.FixedPlatform = Tpm2MeasuredBootFixedPlatform ();
 
   FillBufferWithBootHashAlg (TempBuffer, sizeof (TempBuffer), Tcg2HashAlgorithmBitmap);
   HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_BIOS_HASH_ALGO_CONTENT), TempBuffer, NULL);

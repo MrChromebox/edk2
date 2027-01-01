@@ -76,6 +76,7 @@ formset
       text   = STRING_TOKEN(STR_TPM2_ACPI_HID_PROMPT),
         text   = STRING_TOKEN(STR_TPM2_ACPI_HID_CONTENT);
 
+    suppressif ideqval TCG2_CONFIGURATION_INFO.FixedPlatform == 1;
     text
       help   = STRING_TOKEN(STR_TPM2_ACPI_REVISION_STATE_HELP),
       text   = STRING_TOKEN(STR_TPM2_ACPI_REVISION_STATE_PROMPT),
@@ -89,6 +90,7 @@ formset
             option text = STRING_TOKEN(STR_TPM2_ACPI_REVISION_3),     value = TPM2_ACPI_REVISION_3,     flags = RESET_REQUIRED;
             option text = STRING_TOKEN(STR_TPM2_ACPI_REVISION_4),     value = TPM2_ACPI_REVISION_4,     flags = DEFAULT | MANUFACTURING | RESET_REQUIRED;
     endoneof;
+    endif;
 
     subtitle text = STRING_TOKEN(STR_NULL);
 
@@ -136,6 +138,7 @@ formset
     subtitle text = STRING_TOKEN(STR_NULL);
     subtitle text = STRING_TOKEN(STR_TCG2_PP_OPERATION);
 
+    suppressif ideqval TCG2_CONFIGURATION_INFO.FixedPlatform == 1;
     text
       help   = STRING_TOKEN(STR_TCG2_PPI_VERSION_STATE_HELP),
       text   = STRING_TOKEN(STR_TCG2_PPI_VERSION_STATE_PROMPT),
@@ -149,6 +152,7 @@ formset
             option text = STRING_TOKEN(STR_TCG2_PPI_VERSION_1_2), value = TCG2_PPI_VERSION_1_2, flags = RESET_REQUIRED;
             option text = STRING_TOKEN(STR_TCG2_PPI_VERSION_1_3), value = TCG2_PPI_VERSION_1_3, flags = DEFAULT | MANUFACTURING | RESET_REQUIRED;
     endoneof;
+    endif;
 
     oneof name = Tpm2Operation,
           questionid = KEY_TPM2_OPERATION,

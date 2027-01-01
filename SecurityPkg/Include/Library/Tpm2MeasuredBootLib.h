@@ -72,4 +72,14 @@ Tpm2MeasuredBootGetCorebootAlg (
   OUT UINT16  *Alg
   );
 
+/**
+  Return TRUE if the platform fixes the TPM device, its interface, and the
+  ACPI and physical presence versions, so setup should not offer them.
+**/
+BOOLEAN
+EFIAPI
+Tpm2MeasuredBootFixedPlatform (
+  VOID
+  );
+
 #endif

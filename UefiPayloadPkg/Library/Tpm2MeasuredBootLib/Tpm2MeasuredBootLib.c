@@ -188,3 +188,16 @@ Tpm2MeasuredBootGetCorebootAlg (
   *Alg = *(UINT16 *)GET_GUID_HOB_DATA (GuidHob);
   return TRUE;
 }
+
+/**
+  Return TRUE if the platform fixes the TPM device, its interface, and the
+  ACPI and physical presence versions, so setup should not offer them.
+**/
+BOOLEAN
+EFIAPI
+Tpm2MeasuredBootFixedPlatform (
+  VOID
+  )
+{
+  return TRUE;
+}
