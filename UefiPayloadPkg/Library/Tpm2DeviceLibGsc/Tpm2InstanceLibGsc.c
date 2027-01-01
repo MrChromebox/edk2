@@ -40,6 +40,10 @@
 
 #define GSC_MAX_BURST        63
 #define GSC_READY_WAIT_US    20000
+#define GSC_IRQ_WAIT_US      100000
+#define GSC_LOCALITY_WAIT_US 750000
+#define GSC_I2C_ATTEMPTS     3
+#define GSC_I2C_RETRY_US     60
 #define GSC_LONG_WAIT_US     (2 * 1000 * 1000)
 #define GSC_SHORT_WAIT_US    2000
 #define GSC_SPI_ACCESS_US    2000
@@ -85,6 +89,7 @@
 #define IC_CMD_READ        0x100
 #define IC_CMD_STOP        0x200
 #define IC_COMP_TYPE_DW    0x44570140
+#define IC_ABRT_ADDR_NACK  0x1
 
 #define IC_IO_WAIT_US      20000
 
@@ -116,6 +121,56 @@ STATIC UINT32     mReadyMask;
 STATIC BOOLEAN    mTpmReady;
 STATIC BOOLEAN    mSpiSynced;
 STATIC EFI_EVENT  mExitBootEvent;
+STATIC BOOLEAN    mIrqTimeoutLogged;
+
+typedef struct {
+  UINT64    Last;
+  UINT64    ElapsedUs;
+  UINT32    LimitUs;
+} GSC_TIMER;
+
+STATIC
+VOID
+GscTimerStart (
+  OUT GSC_TIMER  *Timer,
+  IN UINT32      LimitUs
+  )
+{
+  Timer->Last      = GetPerformanceCounter ();
+  Timer->ElapsedUs = 0;
+  Timer->LimitUs   = LimitUs;
+}
+
+/**
+  Return TRUE once the timer has run out. Callers must check more often than
+  the performance counter wraps (about 4.6 s for a 24-bit ACPI timer).
+**/
+STATIC
+BOOLEAN
+GscTimerExpired (
+  IN OUT GSC_TIMER  *Timer
+  )
+{
+  UINT64  Now;
+  UINT64  Start;
+  UINT64  End;
+  UINT64  Ticks;
+
+  Now = GetPerformanceCounter ();
+  GetPerformanceCounterProperties (&Start, &End);
+  if (End > Start) {
+    Ticks = (Now >= Timer->Last) ? (Now - Timer->Last) : ((End - Timer->Last) + (Now - Start) + 1);
+  } else {
+    Ticks = (Now <= Timer->Last) ? (Timer->Last - Now) : ((Timer->Last - End) + (Start - Now) + 1);
+  }
+
+  if (Ticks >= DivU64x32 (GetPerformanceCounterProperties (NULL, NULL), 100000)) {
+    Timer->ElapsedUs += DivU64x32 (GetTimeInNanoSecond (Ticks), 1000);
+    Timer->Last       = Now;
+  }
+
+  return (BOOLEAN)(Timer->ElapsedUs >= Timer->LimitUs);
+}
 
 STATIC
 EFI_STATUS
@@ -196,6 +251,8 @@ DwTransfer (
 {
   EFI_STATUS  Status;
   UINTN       Index;
+  UINT32      Elapsed;
+  UINT32      Abort;
 
   if (Length == 0) {
     return EFI_SUCCESS;
@@ -231,7 +288,21 @@ DwTransfer (
     MmioWrite32 (Base + IC_DATA_CMD, Cmd);
 
     if (Read) {
-      if (!DwWait32 (Base, IC_STATUS, IC_STATUS_RFNE, TRUE, IC_IO_WAIT_US)) {
+      for (Elapsed = 0; Elapsed < IC_IO_WAIT_US; Elapsed++) {
+        if (((MmioRead32 (Base + IC_STATUS) & IC_STATUS_RFNE) != 0) ||
+            ((MmioRead32 (Base + IC_RAW_INTR_STAT) & IC_INTR_TX_ABRT) != 0))
+        {
+          break;
+        }
+
+        MicroSecondDelay (1);
+      }
+
+      if ((MmioRead32 (Base + IC_RAW_INTR_STAT) & IC_INTR_TX_ABRT) != 0) {
+        break;
+      }
+
+      if ((MmioRead32 (Base + IC_STATUS) & IC_STATUS_RFNE) == 0) {
         Status = EFI_TIMEOUT;
         goto Done;
       }
@@ -240,18 +311,34 @@ DwTransfer (
     }
   }
 
-  if (!DwWait32 (Base, IC_RAW_INTR_STAT, IC_INTR_STOP, TRUE, IC_IO_WAIT_US)) {
+  for (Elapsed = 0; Elapsed < IC_IO_WAIT_US; Elapsed++) {
+    if ((MmioRead32 (Base + IC_RAW_INTR_STAT) & (IC_INTR_STOP | IC_INTR_TX_ABRT)) != 0) {
+      break;
+    }
+
+    MicroSecondDelay (1);
+  }
+
+  if ((MmioRead32 (Base + IC_RAW_INTR_STAT) & IC_INTR_TX_ABRT) != 0) {
+    Abort = MmioRead32 (Base + IC_TX_ABRT_SOURCE);
+    MmioRead32 (Base + IC_CLR_TX_ABRT);
+    if ((Abort & IC_ABRT_ADDR_NACK) != 0) {
+      DEBUG ((DEBUG_VERBOSE, "GSC: I2C address NACK\n"));
+      Status = EFI_NOT_READY;
+    } else {
+      DEBUG ((DEBUG_ERROR, "GSC: I2C abort %08x\n", Abort));
+      Status = EFI_DEVICE_ERROR;
+    }
+
+    goto Done;
+  }
+
+  if (Elapsed == IC_IO_WAIT_US) {
     Status = EFI_TIMEOUT;
     goto Done;
   }
 
   MmioRead32 (Base + IC_CLR_STOP_DET);
-  if ((MmioRead32 (Base + IC_RAW_INTR_STAT) & IC_INTR_TX_ABRT) != 0) {
-    DEBUG ((DEBUG_ERROR, "GSC: I2C abort %08x\n", MmioRead32 (Base + IC_TX_ABRT_SOURCE)));
-    MmioRead32 (Base + IC_CLR_TX_ABRT);
-    Status = EFI_DEVICE_ERROR;
-    goto Done;
-  }
 
   if (!DwWait32 (Base, IC_STATUS, IC_STATUS_MAST_ACT, FALSE, IC_IO_WAIT_US) ||
       !DwWait32 (Base, IC_STATUS, IC_STATUS_TFE, TRUE, IC_IO_WAIT_US))
@@ -265,6 +352,35 @@ DwTransfer (
 Done:
   DwDisable (Base);
   return Status;
+}
+
+/**
+  Retry a transfer the TPM did not acknowledge. Only an address NACK is
+  retried, because no data moved and a FIFO access cannot be repeated.
+**/
+STATIC
+EFI_STATUS
+GscI2cTransfer (
+  IN OUT UINT8  *Buffer,
+  IN UINTN      Length,
+  IN BOOLEAN    Read
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Try;
+
+  Status = EFI_DEVICE_ERROR;
+  for (Try = 0; Try < GSC_I2C_ATTEMPTS; Try++) {
+    Status = DwTransfer (mMmio, (UINT8)mDevice, Buffer, Length, Read);
+    if (Status != EFI_NOT_READY) {
+      return Status;
+    }
+
+    MicroSecondDelay (GSC_I2C_RETRY_US);
+  }
+
+  DEBUG ((DEBUG_WARN, "GSC: I2C address NACK after %u attempts\n", (UINT32)GSC_I2C_ATTEMPTS));
+  return EFI_DEVICE_ERROR;
 }
 
 STATIC
@@ -325,15 +441,24 @@ GscI2cWaitReady (
   VOID
   )
 {
-  UINT32  Elapsed;
+  GSC_TIMER  Timer;
 
   if (mReadyKind == TPM_FIFO_READY_NONE) {
     MicroSecondDelay (GSC_READY_WAIT_US);
     return;
   }
 
-  for (Elapsed = 0; Elapsed < GSC_READY_WAIT_US; Elapsed += 10) {
-    if (GscI2cAckReady ()) {
+  GscTimerStart (&Timer, GSC_IRQ_WAIT_US);
+  while (!GscI2cAckReady ()) {
+    if (GscTimerExpired (&Timer)) {
+      //
+      // Carry on, so a board whose ready IRQ never arrives still works.
+      //
+      if (!mIrqTimeoutLogged) {
+        DEBUG ((DEBUG_WARN, "GSC: ready IRQ timeout\n"));
+        mIrqTimeoutLogged = TRUE;
+      }
+
       return;
     }
 
@@ -354,13 +479,13 @@ GscI2cRegRead (
 
   GscI2cDrainReady ();
   Addr   = (UINT8)Reg;
-  Status = DwTransfer (mMmio, (UINT8)mDevice, &Addr, 1, FALSE);
+  Status = GscI2cTransfer (&Addr, 1, FALSE);
   if (EFI_ERROR (Status)) {
     return Status;
   }
 
   GscI2cWaitReady ();
-  return DwTransfer (mMmio, (UINT8)mDevice, Buffer, Length, TRUE);
+  return GscI2cTransfer (Buffer, Length, TRUE);
 }
 
 STATIC
@@ -381,7 +506,7 @@ GscI2cRegWrite (
   GscI2cDrainReady ();
   Frame[0] = (UINT8)Reg;
   CopyMem (Frame + 1, Buffer, Length);
-  Status = DwTransfer (mMmio, (UINT8)mDevice, Frame, Length + 1, FALSE);
+  Status = GscI2cTransfer (Frame, Length + 1, FALSE);
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -541,6 +666,22 @@ SpiRegister (
   }
 }
 
+/**
+  A chip-select pulse wakes a Google TPM that has gone to sleep.
+**/
+STATIC
+VOID
+GscSpiWake (
+  VOID
+  )
+{
+  mSpiSynced = FALSE;
+  SpiChipSelect (TRUE);
+  MicroSecondDelay (1);
+  SpiChipSelect (FALSE);
+  MicroSecondDelay (100);
+}
+
 STATIC
 VOID
 GscSpiWaitReady (
@@ -692,13 +833,11 @@ GscWaitBurst (
   OUT UINT8   *StatusByte
   )
 {
-  UINT32  Elapsed;
+  GSC_TIMER  Timer;
 
-  for (Elapsed = 0; Elapsed < GSC_LONG_WAIT_US; Elapsed += GSC_SHORT_WAIT_US) {
-    EFI_STATUS  Status;
-
-    Status = GscReadStatus (StatusByte, Burst);
-    if (!EFI_ERROR (Status) &&
+  GscTimerStart (&Timer, GSC_LONG_WAIT_US);
+  do {
+    if (!EFI_ERROR (GscReadStatus (StatusByte, Burst)) &&
         ((*StatusByte & Mask) == Mask) &&
         (*Burst >= MinBurst) &&
         (*Burst <= GSC_MAX_BURST))
@@ -707,8 +846,9 @@ GscWaitBurst (
     }
 
     MicroSecondDelay (GSC_SHORT_WAIT_US);
-  }
+  } while (!GscTimerExpired (&Timer));
 
+  DEBUG ((DEBUG_ERROR, "GSC: timeout waiting for burst, status mask %02x\n", Mask));
   return EFI_TIMEOUT;
 }
 
@@ -720,11 +860,11 @@ GscWaitStatus (
   OUT UINT8  *StatusByte
   )
 {
-  UINT32  Elapsed;
+  GSC_TIMER  Timer;
+  UINT16     Burst;
 
-  for (Elapsed = 0; Elapsed < GSC_LONG_WAIT_US; Elapsed += GSC_SHORT_WAIT_US) {
-    UINT16  Burst;
-
+  GscTimerStart (&Timer, GSC_LONG_WAIT_US);
+  do {
     if (!EFI_ERROR (GscReadStatus (StatusByte, &Burst)) &&
         ((*StatusByte & Mask) == Mask) &&
         ((*StatusByte & Avoid) == 0))
@@ -733,8 +873,9 @@ GscWaitStatus (
     }
 
     MicroSecondDelay (GSC_SHORT_WAIT_US);
-  }
+  } while (!GscTimerExpired (&Timer));
 
+  DEBUG ((DEBUG_ERROR, "GSC: timeout waiting for status %02x without %02x\n", Mask, Avoid));
   return EFI_TIMEOUT;
 }
 
@@ -758,26 +899,26 @@ GscSend (
   IN UINT32  Length
   )
 {
-  UINT32  Sent;
-  UINT32  Elapsed;
-  UINT8   StatusByte;
-  UINT16  Burst;
+  UINT32     Sent;
+  GSC_TIMER  Timer;
+  UINT8      StatusByte;
+  UINT16     Burst;
 
-  for (Elapsed = 0; Elapsed < GSC_LONG_WAIT_US; Elapsed += GSC_SHORT_WAIT_US) {
+  StatusByte = 0;
+  GscTimerStart (&Timer, GSC_LONG_WAIT_US);
+  do {
     if (EFI_ERROR (GscReadStatus (&StatusByte, &Burst))) {
-      return EFI_DEVICE_ERROR;
-    }
-
-    if ((StatusByte & TPM_STS_COMMAND_READY) != 0) {
+      StatusByte = 0;
+    } else if ((StatusByte & TPM_STS_COMMAND_READY) != 0) {
       break;
     }
 
     GscAbort ();
     MicroSecondDelay (GSC_SHORT_WAIT_US);
-  }
-
+  } while (!GscTimerExpired (&Timer));
 
   if ((StatusByte & TPM_STS_COMMAND_READY) == 0) {
+    DEBUG ((DEBUG_ERROR, "GSC: timeout waiting for command ready\n"));
     return EFI_TIMEOUT;
   }
 
@@ -1009,33 +1150,37 @@ GscClaimLocality (
   )
 {
   EFI_STATUS  Status;
+  GSC_TIMER   Timer;
   UINT8       Access;
+  BOOLEAN     Requested;
 
-  Status = GscRegRead (TPM_REG_ACCESS, &Access, 1);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
+  Requested = FALSE;
+  GscTimerStart (&Timer, GSC_LOCALITY_WAIT_US);
+  do {
+    Status = GscRegRead (TPM_REG_ACCESS, &Access, 1);
+    if (!EFI_ERROR (Status)) {
+      if ((Access & TPM_ACCESS_HELD) == TPM_ACCESS_HELD) {
+        return EFI_SUCCESS;
+      }
 
-  if ((Access & TPM_ACCESS_HELD) == TPM_ACCESS_HELD) {
-    return EFI_SUCCESS;
-  }
+      if (!Requested) {
+        if (mTpmReady) {
+          DEBUG ((DEBUG_WARN, "GSC: locality lost (access %02x), reclaiming\n", Access));
+        }
 
-  Access = TPM_ACCESS_REQUEST_USE;
-  Status = GscRegWrite (TPM_REG_ACCESS, &Access, 1);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
+        Access    = TPM_ACCESS_REQUEST_USE;
+        Status    = GscRegWrite (TPM_REG_ACCESS, &Access, 1);
+        Requested = (BOOLEAN)!EFI_ERROR (Status);
+        if (Requested) {
+          continue;
+        }
+      }
+    }
 
-  Status = GscRegRead (TPM_REG_ACCESS, &Access, 1);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
+    MicroSecondDelay (GSC_SHORT_WAIT_US);
+  } while (!GscTimerExpired (&Timer));
 
-  if ((Access & TPM_ACCESS_HELD) != TPM_ACCESS_HELD) {
-    return EFI_NOT_READY;
-  }
-
-  return EFI_SUCCESS;
+  return EFI_ERROR (Status) ? Status : EFI_NOT_READY;
 }
 
 STATIC
@@ -1059,7 +1204,16 @@ GscSubmitCommand (
   if (!mTpmReady) {
     Status = GscRequestUseTpm ();
   } else {
-    Status = EFI_SUCCESS;
+    if (mLink == TPM_FIFO_LINK_SPI) {
+      //
+      // CR50 may sleep after about a second idle. The performance counter
+      // can wrap during a long idle, so wake the chip for every command.
+      //
+      GscSpiWaitReady ();
+      GscSpiWake ();
+    }
+
+    Status = GscClaimLocality ();
   }
 
   if (!EFI_ERROR (Status)) {
@@ -1068,6 +1222,15 @@ GscSubmitCommand (
 
   if (!EFI_ERROR (Status)) {
     Status = GscReceive (OutputParameterBlock, OutputParameterBlockSize);
+  }
+
+  if (EFI_ERROR (Status) && (Status != EFI_UNSUPPORTED)) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "GSC: command 0x%x failed: %r\n",
+      (InputParameterBlockSize >= 10) ? (UINT32)((InputParameterBlock[8] << 8) | InputParameterBlock[9]) : 0,
+      Status
+      ));
   }
 
   return Status;
@@ -1109,14 +1272,7 @@ GscRequestUseTpm (
   }
 
   if (mLink == TPM_FIFO_LINK_SPI) {
-    //
-    // A chip-select pulse wakes a Google TPM that has gone to sleep.
-    //
-    mSpiSynced = FALSE;
-    SpiChipSelect (TRUE);
-    MicroSecondDelay (1);
-    SpiChipSelect (FALSE);
-    MicroSecondDelay (100);
+    GscSpiWake ();
   }
 
   DidVid = 0;
