@@ -94,6 +94,7 @@ formset
     endoneof;
     endif;
 
+    suppressif ideqval TCG2_CONFIGURATION_INFO.FixedPlatform == 1;
     subtitle text = STRING_TOKEN(STR_NULL);
 
     text
@@ -117,6 +118,7 @@ formset
             option text = STRING_TOKEN(STR_TCG2_DEVICE_INTERFACE_PTP_FIFO),     value = TPM_DEVICE_INTERFACE_PTP_FIFO,     flags = RESET_REQUIRED;
             option text = STRING_TOKEN(STR_TCG2_DEVICE_INTERFACE_PTP_CRB),      value = TPM_DEVICE_INTERFACE_PTP_CRB,      flags = DEFAULT | MANUFACTURING | RESET_REQUIRED;
     endoneof;
+    endif;
     endif;
 
     endif;
