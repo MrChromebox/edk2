@@ -58,6 +58,7 @@
   MemoryAllocationLib
   PrintLib
   Tpm2CommandLib
+  Tpm2MeasuredBootLib
   UefiBootManagerLib
   UefiBootServicesTableLib
   UefiLib

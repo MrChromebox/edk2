@@ -28,6 +28,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
 #include <Library/Tpm2CommandLib.h>
+#include <Library/Tpm2MeasuredBootLib.h>
 #include <Library/Tcg2PhysicalPresencePlatformLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
@@ -164,7 +165,10 @@ QemuTpmInitPPI (
     mPpi->Func[TCG2_PHYSICAL_PRESENCE_ENABLE_CLEAR]      = TPM_PPI_FLAGS;
     mPpi->Func[TCG2_PHYSICAL_PRESENCE_ENABLE_CLEAR_2]    = TPM_PPI_FLAGS;
     mPpi->Func[TCG2_PHYSICAL_PRESENCE_ENABLE_CLEAR_3]    = TPM_PPI_FLAGS;
-    mPpi->Func[TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS]     = TPM_PPI_FLAGS;
+    if (!Tpm2MeasuredBootSupported ()) {
+      mPpi->Func[TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS] = TPM_PPI_FLAGS;
+    }
+
     mPpi->Func[TCG2_PHYSICAL_PRESENCE_CHANGE_EPS]        = TPM_PPI_FLAGS;
     mPpi->Func[TCG2_PHYSICAL_PRESENCE_LOG_ALL_DIGESTS]   = TPM_PPI_FLAGS;
     mPpi->Func[TCG2_PHYSICAL_PRESENCE_ENABLE_BLOCK_SID]  = TPM_PPI_FLAGS;
@@ -774,6 +778,20 @@ Tcg2ExecutePendingTpmRequest (
     return;
   }
 
+  if ((mPpi->Request == TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS) && Tpm2MeasuredBootSupported ()) {
+    //
+    // coreboot fixes the hash bank at build time. Dropping that bank would
+    // leave its measurements unrecorded.
+    //
+    DEBUG ((DEBUG_WARN, "[TPM2PP] PCR bank change rejected, coreboot fixes the bank\n"));
+    mPpi->Response         = TCG_PP_OPERATION_RESPONSE_BIOS_FAILURE;
+    mPpi->LastRequest      = mPpi->Request;
+    mPpi->Request          = TCG2_PHYSICAL_PRESENCE_NO_ACTION;
+    mPpi->RequestParameter = 0;
+    Flush_PPI_Cache (FALSE);
+    return;
+  }
+
   if (!Tcg2HaveValidTpmRequest (&RequestConfirmed)) {
     //
     // Invalid operation request.
@@ -954,6 +972,10 @@ Tcg2PhysicalPresenceLibSubmitRequestToPreOSFunction (
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_INFO, "[TPM2PP] no PPI\n"));
     return TCG_PP_SUBMIT_REQUEST_TO_PREOS_GENERAL_FAILURE;
+  }
+
+  if ((OperationRequest == TCG2_PHYSICAL_PRESENCE_SET_PCR_BANKS) && Tpm2MeasuredBootSupported ()) {
+    return TCG_PP_SUBMIT_REQUEST_TO_PREOS_NOT_IMPLEMENTED;
   }
 
   mPpi->Request          = OperationRequest;
