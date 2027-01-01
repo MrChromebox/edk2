@@ -529,6 +529,29 @@ Tcg2VersionInfoCallback (
 }
 
 /**
+  Read the TPM manufacturer and firmware version and show them on the form.
+**/
+STATIC
+VOID
+UpdateTpm2Hid (
+  IN TCG2_CONFIG_PRIVATE_DATA  *Private
+  )
+{
+  CHAR8   HidStr[16];
+  CHAR16  UnHidStr[16];
+
+  if (EFI_ERROR (GetTpm2HID (HidStr, 16))) {
+    //
+    //  Fail to get TPM2 HID
+    //
+    HiiSetString (Private->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_CONTENT), L"Unknown", NULL);
+  } else {
+    AsciiStrToUnicodeStrS (HidStr, UnHidStr, 16);
+    HiiSetString (Private->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_CONTENT), UnHidStr, NULL);
+  }
+}
+
+/**
   This function processes the results of changes in configuration.
 
   @param[in]  This               Points to the EFI_HII_CONFIG_ACCESS_PROTOCOL.
@@ -562,8 +585,6 @@ Tcg2Callback (
   )
 {
   EFI_STATUS                Status;
-  CHAR8                     HidStr[16];
-  CHAR16                    UnHidStr[16];
   TCG2_CONFIG_PRIVATE_DATA  *Private;
 
   if ((This == NULL) || (Value == NULL) || (ActionRequest == NULL)) {
@@ -576,18 +597,8 @@ Tcg2Callback (
     //
     // Update TPM2 HID info
     //
-    if (QuestionId == KEY_TPM_DEVICE) {
-      Status = GetTpm2HID (HidStr, 16);
-
-      if (EFI_ERROR (Status)) {
-        //
-        //  Fail to get TPM2 HID
-        //
-        HiiSetString (Private->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_CONTENT), L"Unknown", NULL);
-      } else {
-        AsciiStrToUnicodeStrS (HidStr, UnHidStr, 16);
-        HiiSetString (Private->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_CONTENT), UnHidStr, NULL);
-      }
+    if ((QuestionId == KEY_TPM_DEVICE) && !Tpm2MeasuredBootFixedPlatform ()) {
+      UpdateTpm2Hid (Private);
     }
 
     return EFI_SUCCESS;
@@ -952,6 +963,15 @@ InstallTcg2ConfigForm (
   Tcg2ConfigInfo.ChangeEPSSupported = IsCmdImp;
   Tcg2ConfigInfo.MeasuredBootSupported = Tpm2MeasuredBootSupported ();
   Tcg2ConfigInfo.FixedPlatform = Tpm2MeasuredBootFixedPlatform ();
+  if (Tcg2ConfigInfo.FixedPlatform) {
+    //
+    // The hidden device selector no longer drives this query, and the value
+    // is built from TPM properties rather than read from ACPI.
+    //
+    HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_PROMPT), L"TPM Manufacturer and Version", NULL);
+    HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_TPM2_ACPI_HID_HELP), L"TPM manufacturer ID followed by its firmware version", NULL);
+    UpdateTpm2Hid (PrivateData);
+  }
 
   FillBufferWithBootHashAlg (TempBuffer, sizeof (TempBuffer), Tcg2HashAlgorithmBitmap);
   HiiSetString (PrivateData->HiiHandle, STRING_TOKEN (STR_BIOS_HASH_ALGO_CONTENT), TempBuffer, NULL);

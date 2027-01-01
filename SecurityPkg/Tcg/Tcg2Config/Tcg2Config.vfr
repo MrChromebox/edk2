@@ -58,6 +58,7 @@ formset
     subtitle text = STRING_TOKEN(STR_TPM2_MEASURED_BOOT_SPACER);
     endif;
 
+    suppressif ideqval TCG2_CONFIGURATION_INFO.FixedPlatform == 1;
     oneof varid  = TCG2_CONFIGURATION.TpmDevice,
           questionid = KEY_TPM_DEVICE,
           prompt = STRING_TOKEN(STR_TCG2_DEVICE_PROMPT),
@@ -66,6 +67,7 @@ formset
             option text = STRING_TOKEN(STR_TCG2_TPM_1_2),          value = TPM_DEVICE_1_2,          flags = RESET_REQUIRED;
             option text = STRING_TOKEN(STR_TCG2_TPM_2_0_DTPM),     value = TPM_DEVICE_2_0_DTPM,     flags = DEFAULT | MANUFACTURING | RESET_REQUIRED;
     endoneof;
+    endif;
 
     suppressif ideqvallist TCG2_CONFIGURATION.TpmDevice == TPM_DEVICE_NULL TPM_DEVICE_1_2;
 
