@@ -91,4 +91,14 @@ Tpm2MeasuredBootPpAvailable (
   VOID
   );
 
+/**
+  Return TRUE if an application in a firmware volume is already covered by
+  an earlier measurement, so it needs no measurement of its own.
+**/
+BOOLEAN
+EFIAPI
+Tpm2MeasuredBootSkipFvImage (
+  IN CONST EFI_GUID  *FileGuid
+  );
+
 #endif

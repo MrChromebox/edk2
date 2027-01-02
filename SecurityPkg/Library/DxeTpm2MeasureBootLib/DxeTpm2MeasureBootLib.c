@@ -48,6 +48,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/HobLib.h>
 #include <Library/GptLib.h>
 #include <Library/Tpm2MeasuredBootLib.h>
+#include <Protocol/FirmwareVolume2.h>
 #include <Protocol/CcMeasurement.h>
 
 #include "DxeTpm2MeasureBootLibSanitization.h"
@@ -616,6 +617,72 @@ GetMeasureBootProtocols (
 }
 
 /**
+  Return TRUE if platform policy exempts this firmware volume image.
+
+  LoadImage() accepts a caller-supplied buffer with any device path, so the
+  buffer must match the file stored in the firmware volume.
+
+  @param[in] FvHandle    Handle of the firmware volume.
+  @param[in] Node        Device path node naming the file.
+  @param[in] FileBuffer  Image being loaded.
+  @param[in] FileSize    Size of the image.
+
+  @retval TRUE   The image does not need to be measured.
+  @retval FALSE  The image should be measured.
+**/
+STATIC
+BOOLEAN
+SkipFvImageMeasurement (
+  IN EFI_HANDLE                FvHandle,
+  IN EFI_DEVICE_PATH_PROTOCOL  *Node,
+  IN VOID                      *FileBuffer,
+  IN UINTN                     FileSize
+  )
+{
+  EFI_STATUS                     Status;
+  EFI_FIRMWARE_VOLUME2_PROTOCOL  *Fv;
+  EFI_GUID                       FileGuid;
+  VOID                           *FvBuffer;
+  UINTN                          FvSize;
+  UINT32                         AuthStatus;
+  BOOLEAN                        Skip;
+
+  if ((Node == NULL) || (FileBuffer == NULL) ||
+      (DevicePathType (Node) != MEDIA_DEVICE_PATH) ||
+      (DevicePathSubType (Node) != MEDIA_PIWG_FW_FILE_DP) ||
+      (DevicePathNodeLength (Node) != sizeof (MEDIA_FW_VOL_FILEPATH_DEVICE_PATH)) ||
+      !IsDevicePathEnd (NextDevicePathNode (Node)))
+  {
+    return FALSE;
+  }
+
+  CopyMem (&FileGuid, &((MEDIA_FW_VOL_FILEPATH_DEVICE_PATH *)Node)->FvFileName, sizeof (FileGuid));
+  if (!Tpm2MeasuredBootSkipFvImage (&FileGuid)) {
+    return FALSE;
+  }
+
+  Status = gBS->HandleProtocol (FvHandle, &gEfiFirmwareVolume2ProtocolGuid, (VOID **)&Fv);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  FvBuffer = NULL;
+  FvSize   = 0;
+  Status   = Fv->ReadSection (Fv, &FileGuid, EFI_SECTION_PE32, 0, &FvBuffer, &FvSize, &AuthStatus);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  Skip = (BOOLEAN)((FvSize == FileSize) && (CompareMem (FvBuffer, FileBuffer, FileSize) == 0));
+  FreePool (FvBuffer);
+  if (Skip) {
+    DEBUG ((DEBUG_INFO, "Skip measuring built-in image %g\n", &FileGuid));
+  }
+
+  return Skip;
+}
+
+/**
   The security handler is used to abstract platform-specific policy
   from the DXE core response to an attempt to use a file that returns a
   given status for the authentication check from the section extraction protocol.
@@ -900,6 +967,13 @@ DxeTpm2MeasureBootHandler (
   // Measure only application if Application flag is set
   // Measure drivers and applications if Application flag is not set
   //
+  if (ApplicationRequired && (ImageContext.ImageType == EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION) &&
+      (MeasureBootProtocols.CcProtocol == NULL) &&
+      SkipFvImageMeasurement (Handle, DevicePathNode, FileBuffer, FileSize))
+  {
+    goto Finish;
+  }
+
   if ((!ApplicationRequired) ||
       (ApplicationRequired && (ImageContext.ImageType == EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION)))
   {

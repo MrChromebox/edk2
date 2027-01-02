@@ -23,6 +23,7 @@
   UefiPayloadPkg/UefiPayloadPkg.dec
 
 [LibraryClasses]
+  BaseMemoryLib
   DebugLib
   HobLib
   UefiRuntimeServicesTableLib
